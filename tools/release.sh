@@ -5,6 +5,7 @@
 # Die Geräte fragen beim Start von StreamHub und beim Knopf "Nach Update suchen" nach.
 #
 #   tools/release.sh "Kurz, was neu ist"
+#   NUR_GITHUB=1 tools/release.sh "…"   - eigene Geräte (Redis) auslassen, z. B. zum Testen
 #
 # Vorher in app/build.gradle.kts versionCode UND versionName erhöhen. Das Skript prüft zuerst
 # alles und bricht ab, bevor etwas veröffentlicht ist. Ein zweiter Lauf mit derselben Version
@@ -45,7 +46,9 @@ if ! git diff --quiet HEAD; then
 fi
 
 DO_PRIVAT=0
-if [ -z "$UPDATE_SSH" ]; then
+if [ "${NUR_GITHUB:-}" = 1 ]; then
+  echo "NUR_GITHUB=1: die eigenen Geräte (Redis) bleiben auf ihrem Stand."
+elif [ -z "$UPDATE_SSH" ]; then
   echo "Hinweis: streamhub.updateSsh fehlt in local.properties - nur GitHub wird veröffentlicht."
 else
   STORED=$("${SSH[@]}" "$REDIS GET streamhub:update:versionCode" | tr -d '\r')
@@ -107,6 +110,6 @@ fi
 
 if [ "$DO_PRIVAT" = 1 ]; then
   SKIP_BUILD=1 tools/publish-update.sh "$NOTES"
-else
+elif [ "${NUR_GITHUB:-}" != 1 ]; then
   echo "Redis: versionCode $CODE liegt schon dort - wird übersprungen."
 fi
