@@ -1,0 +1,207 @@
+package tv.streamhub.core.repository
+
+import tv.streamhub.core.database.SyncDao
+import tv.streamhub.core.database.SyncTombstoneEntity
+import tv.streamhub.core.database.WatchHistoryDao
+import tv.streamhub.core.database.WatchHistoryEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+/** Ziel-Beschreibung für einen Wiedergabeverlauf-Eintrag - vom Aufrufer (MainActivity) pro Play-Aktion gebaut. */
+data class WatchTarget(
+    val contentKey: String,
+    val sourceType: String,
+    val title: String,
+    val imageUrl: String?,
+    val resumeStreamUrl: String,
+    /** Querformat-Bild für Hero/Landscape-Kacheln; fällt auf [imageUrl] zurück, wenn null. */
+    val backdropUrl: String? = null,
+    /** Zweite Zeile, z. B. "Staffel 1 · Folge 3 · Titel". */
+    val subtitle: String? = null,
+)
+
+/** Zeitversetzte Wiedergabe eines Live-Senders: contentKey "timeshift_{streamId}_{Fensterbeginn}". */
+fun WatchTarget.timeshiftStreamId(): Int? =
+    if (sourceType == "LIVE_TIMESHIFT") contentKey.split('_').getOrNull(1)?.toIntOrNull() else null
+
+/** Beginn des abgerufenen Archivfensters - daraus ergibt sich, wie weit die Wiedergabe hinter Live liegt. */
+fun WatchTarget.timeshiftWindowStart(): Long? =
+    if (sourceType == "LIVE_TIMESHIFT") contentKey.split('_').getOrNull(2)?.toLongOrNull() else null
+
+/** Stream-ID eines Live-Kanals aus dem contentKey "live_{id}" - für EPG-Abfragen im Player/Home. */
+fun WatchTarget.liveStreamId(): Int? =
+    if (sourceType == "LIVE_CHANNEL") contentKey.removePrefix("live_").toIntOrNull() else null
+
+fun WatchHistoryEntity.liveStreamId(): Int? =
+    if (sourceType == "LIVE_CHANNEL") contentKey.removePrefix("live_").toIntOrNull() else null
+
+/**
+ * Verwaltet den Wiedergabeverlauf für den Startbildschirm ("Weiterschauen"/"Zuletzt angesehen"/
+ * "Jetzt im TV"). PlayerScreen bleibt bewusst quellenagnostisch - dieses Repository entscheidet
+ * zentral, dass Live-Kanäle nie mit echter Position gespeichert werden (Seek in der Vergangenheit
+ * ist bei einem Live-Stream nicht sinnvoll, nur "zuletzt gesehen"/"letzter Kanal" gilt dort).
+ */
+/** Dauer eines Eintrags, der nur von Hand als gesehen markiert wurde (nie hier abgespielt). */
+const val MARKED_DURATION_MS = 1L
+
+/** Dauer eines Eintrags für die nächste Folge in "Weiterschauen" (noch nicht angefangen). */
+const val NEXT_UP_DURATION_MS = 2L
+
+/** Vorgemerkte nächste Folge - "Nächste Folge" statt Fortschritt auf Kachel und Hero. */
+fun WatchHistoryEntity.isNextUp(): Boolean = durationMs == NEXT_UP_DURATION_MS && positionMs == 0L
+
+class WatchHistoryRepository(
+    private val dao: WatchHistoryDao,
+    private val syncDao: SyncDao,
+) {
+    /**
+     * Aus "Weiterschauen"/"Zuletzt angesehen" entfernen. Der Grabstein ist hier wichtiger als bei
+     * den Favoriten: ohne ihn holt der nächste Geräteabgleich den Eintrag vom anderen Fernseher
+     * zurück, und man bekäme ihn nie wieder los.
+     */
+    suspend fun remove(contentKey: String) {
+        dao.delete(contentKey)
+        syncDao.addTombstone(
+            SyncTombstoneEntity(SyncTombstoneEntity.KIND_HISTORY, contentKey, System.currentTimeMillis()),
+        )
+    }
+
+    fun observeContinueWatching(): Flow<List<WatchHistoryEntity>> = dao.observeContinueWatching()
+
+    fun observeRecent(): Flow<List<WatchHistoryEntity>> = dao.observeRecent()
+
+    fun observeRecentlyFinished(): Flow<List<WatchHistoryEntity>> = dao.observeRecentlyFinished()
+
+    fun observeRecentChannels(limit: Int = 8): Flow<List<WatchHistoryEntity>> = dao.observeRecentChannels(limit)
+
+    /**
+     * contentKey ("vod_…", "episode_…") → gesehener Anteil 0…1, siehe [WATCHED_FRACTION]. Filme
+     * zusätzlich unter [vodTitleKey], Folgen unter [episodeTitleKey] (jeweils der weiteste Stand) -
+     * siehe [vodFraction], [episodeFraction].
+     */
+    fun observeWatchProgress(): Flow<Map<String, Float>> = dao.observeProgress().map { rows ->
+        val result = HashMap<String, Float>(rows.size * 2)
+        for (row in rows) {
+            val fraction = (row.positionMs.toFloat() / row.durationMs).coerceIn(0f, 1f)
+            result[row.contentKey] = fraction
+            val titleKey = watchTitleKey(row.contentKey, row.title, row.subtitle)
+            if (titleKey != null) result[titleKey] = maxOf(result[titleKey] ?: 0f, fraction)
+        }
+        result
+    }
+
+    suspend fun getLastChannel(): WatchHistoryEntity? = dao.getLastChannel()
+
+    /** Ein einzelner Eintrag - für "die nächste Folge" per Sprachbefehl. */
+    suspend fun entry(contentKey: String): WatchHistoryEntity? = dao.get(contentKey)
+
+    /**
+     * Lokaler Fortsetzen-Punkt für Xtream-Filme/-Episoden (Emby führt seinen eigenen): 0, wenn nie
+     * angefangen oder praktisch zu Ende gesehen - gleiche 95-%-Grenze wie "Weiterschauen".
+     */
+    suspend fun resumePosition(contentKey: String): Long {
+        val entry = dao.get(contentKey) ?: return 0L
+        val unfinished = entry.durationMs > 0 && entry.positionMs > 0 && entry.positionMs < entry.durationMs * 0.95
+        return if (unfinished) entry.positionMs else 0L
+    }
+
+    /**
+     * Von Hand als gesehen bzw. ungesehen markieren (Menü auf langes OK).
+     *
+     * Gesehen: ein angefangener Eintrag springt ans Ende; gibt es keinen, entsteht einer mit Stand
+     * 1 von 1 ms - das zählt als gesehen, steht aber weder in "Weiterschauen" noch in "Zuletzt
+     * angesehen". Ungesehen: zurück auf Anfang, und zwar auch für Einträge unter anderer ID mit
+     * demselben Titel (siehe [watchTitleKey]) - sonst bliebe der Haken über den Titel stehen. Reine
+     * Markierungen verschwinden ganz (mit Grabstein, damit der Abgleich sie nicht zurückholt).
+     */
+    suspend fun setWatched(targets: List<WatchTarget>, watched: Boolean) {
+        if (targets.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (watched) {
+            for (target in targets) {
+                val existing = dao.get(target.contentKey)
+                dao.upsert(
+                    // Echte Wiedergabe: ans Ende. Markierung oder vorgemerkte nächste Folge: neue Markierung.
+                    if (existing != null && existing.durationMs > NEXT_UP_DURATION_MS) {
+                        existing.copy(positionMs = existing.durationMs, updatedAt = now)
+                    } else {
+                        WatchHistoryEntity(
+                            contentKey = target.contentKey,
+                            sourceType = target.sourceType,
+                            title = target.title,
+                            imageUrl = target.imageUrl,
+                            positionMs = MARKED_DURATION_MS,
+                            durationMs = MARKED_DURATION_MS,
+                            updatedAt = now,
+                            resumeStreamUrl = target.resumeStreamUrl,
+                            backdropUrl = target.backdropUrl,
+                            subtitle = target.subtitle,
+                        )
+                    },
+                )
+            }
+        } else {
+            val keys = targets.mapTo(HashSet()) { it.contentKey }
+            val titleKeys = targets.mapNotNullTo(HashSet()) { watchTitleKey(it.contentKey, it.title, it.subtitle) }
+            for (entry in dao.all()) {
+                if (entry.positionMs <= 0) continue
+                val matches = entry.contentKey in keys || watchTitleKey(entry.contentKey, entry.title, entry.subtitle) in titleKeys
+                if (!matches) continue
+                if (entry.durationMs <= MARKED_DURATION_MS) remove(entry.contentKey) else dao.upsert(entry.copy(positionMs = 0L, updatedAt = now))
+            }
+        }
+    }
+
+    /** Nur vorhandene Einträge nachziehen (Emby - dort führt der Server den Stand). */
+    suspend fun updateExisting(contentKeys: List<String>, watched: Boolean) {
+        val now = System.currentTimeMillis()
+        for (key in contentKeys) {
+            val entry = dao.get(key) ?: continue
+            if (entry.durationMs <= 0) continue
+            dao.upsert(entry.copy(positionMs = if (watched) entry.durationMs else 0L, updatedAt = now))
+        }
+    }
+
+    /**
+     * Die nächste Folge in "Weiterschauen" vormerken, sobald eine Folge zu Ende gesehen ist. Nicht,
+     * wenn sie schon angefangen, gesehen oder bereits vorgemerkt ist. Spielt man sie, ersetzt der
+     * echte Stand den Eintrag (gleicher contentKey); über den Abgleich steht sie auch auf dem anderen
+     * Gerät.
+     */
+    suspend fun recordNextUp(target: WatchTarget) {
+        val existing = dao.get(target.contentKey)
+        if (existing != null && (existing.positionMs > 0 || existing.isNextUp())) return
+        dao.upsert(
+            WatchHistoryEntity(
+                contentKey = target.contentKey,
+                sourceType = target.sourceType,
+                title = target.title,
+                imageUrl = target.imageUrl,
+                positionMs = 0L,
+                durationMs = NEXT_UP_DURATION_MS,
+                updatedAt = System.currentTimeMillis(),
+                resumeStreamUrl = target.resumeStreamUrl,
+                backdropUrl = target.backdropUrl,
+                subtitle = target.subtitle,
+            ),
+        )
+    }
+
+    suspend fun recordProgress(target: WatchTarget, positionMs: Long, durationMs: Long) {
+        val isLive = target.sourceType == "LIVE_CHANNEL"
+        dao.upsert(
+            WatchHistoryEntity(
+                contentKey = target.contentKey,
+                sourceType = target.sourceType,
+                title = target.title,
+                imageUrl = target.imageUrl,
+                positionMs = if (isLive) 0L else positionMs,
+                durationMs = if (isLive) 0L else durationMs,
+                updatedAt = System.currentTimeMillis(),
+                resumeStreamUrl = target.resumeStreamUrl,
+                backdropUrl = target.backdropUrl,
+                subtitle = target.subtitle,
+            ),
+        )
+    }
+}

@@ -1,0 +1,717 @@
+package tv.streamhub.feature.settings
+
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import android.view.Display
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.tv.material3.Button
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import tv.streamhub.BuildConfig
+import tv.streamhub.core.designsystem.StreamHubButtons
+import tv.streamhub.core.designsystem.StreamHubTextField
+import tv.streamhub.core.designsystem.tvSafePadding
+import tv.streamhub.core.epg.EpgImportState
+import tv.streamhub.core.player.AudioOutput
+import tv.streamhub.core.player.AudioOutputMode
+import tv.streamhub.core.player.DisplayModeSwitcher
+import tv.streamhub.core.remote.RemoteControl
+import tv.streamhub.core.security.ConfiguredSources
+import tv.streamhub.feature.common.LocalSources
+import tv.streamhub.core.settings.HomeLayout
+import tv.streamhub.core.sync.SyncState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Bewusst klein gehalten: Der Geräteabgleich soll im Normalfall unsichtbar laufen. Hier steht
+ * nur, ob er läuft, wohin, und was beim letzten Mal herauskam - plus ein Knopf zum Nachhelfen.
+ */
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    /** Ergebnis der letzten Update-Suche ("ist aktuell", "lade…"); null = nichts anzuzeigen. */
+    updateStatus: String? = null,
+    onCheckForUpdates: () -> Unit = {},
+    epgState: EpgImportState? = null,
+    onRefreshEpg: () -> Unit = {},
+    /** Ergebnis des letzten "Senderliste neu laden"; null = noch nicht gedrückt. */
+    channelReloadStatus: String? = null,
+    channelReloadRunning: Boolean = false,
+    onReloadChannels: () -> Unit = {},
+    /** Baut die Statusseite (Konto, Emby, Server, andere Geräte, Protokoll); null = ohne Abschnitt. */
+    statusProvider: (suspend () -> StatusReport)? = null,
+    /** IPTV-Anbieter nachträglich einrichten. */
+    onAddIptv: () -> Unit = {},
+    /** Medienserver nachträglich einrichten. */
+    onAddMediaServer: () -> Unit = {},
+) {
+    val sources = LocalSources.current
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val hiddenItems by viewModel.hiddenItems.collectAsStateWithLifecycle()
+    var address by rememberSaveable { mutableStateOf<String?>(null) }
+    val firstFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Column(
+        // Scrollbar: mit dem Abschnitt "Anzeige" passt die Seite nicht mehr auf 540 dp Höhe,
+        // der Fokus zieht den jeweiligen Knopf dann selbst ins Bild.
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).tvSafePadding(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(text = "Einstellungen", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            text = "Anzeige",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        // Sendernummern, Start mit dem letzten Sender, Spielstände: nur mit IPTV-Anbieter sinnvoll.
+        if (sources.iptv) {
+        Button(
+            onClick = { viewModel.setShowChannelNumbers(!appSettings.showChannelNumbers) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+            modifier = Modifier.focusRequester(firstFocus),
+        ) {
+            Text(text = if (appSettings.showChannelNumbers) "Sendernummern: an" else "Sendernummern: aus")
+        }
+        Button(
+            onClick = { viewModel.setStartWithLastChannel(!appSettings.startWithLastChannel) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(
+                text = if (appSettings.startWithLastChannel) {
+                    "Beim Start: zuletzt gesehenen Sender abspielen"
+                } else {
+                    "Beim Start: Startseite"
+                },
+            )
+        }
+        Button(
+            onClick = { viewModel.setShowScores(!appSettings.showScores) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (appSettings.showScores) "Sport: Spielstände anzeigen" else "Sport: ohne Spielstände")
+        }
+        }
+        Button(
+            onClick = { viewModel.setMatchFrameRate(!appSettings.matchFrameRate) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+            // Ohne IPTV-Anbieter fehlen die Knöpfe darüber - dann beginnt die Seite hier.
+            modifier = if (sources.iptv) Modifier else Modifier.focusRequester(firstFocus),
+        ) {
+            Text(
+                text = if (appSettings.matchFrameRate) {
+                    "Bildwiederholrate: an die Sendung anpassen"
+                } else {
+                    "Bildwiederholrate: wie im System eingestellt"
+                },
+            )
+        }
+        Button(
+            onClick = { viewModel.nextAudioOutput(appSettings.audioOutput) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = "Tonausgabe: ${appSettings.audioOutput.label} – ${appSettings.audioOutput.hint}")
+        }
+        // Dispatcharr kennt die App nur über den Heimserver - ohne ihn ist der Schalter wirkungslos.
+        if (sources.iptv && settings.hasServer) Button(
+            onClick = { viewModel.setLiveViaDispatcharr(!appSettings.liveViaDispatcharr) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(
+                text = if (appSettings.liveViaDispatcharr) {
+                    "Live-TV: über Dispatcharr – denselben Sender auf mehreren Geräten"
+                } else {
+                    "Live-TV: direkt beim Anbieter"
+                },
+            )
+        }
+        Button(
+            onClick = { viewModel.nextScreensaver(appSettings.screensaverMinutes) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(
+                text = if (appSettings.screensaverMinutes <= 0) {
+                    "Bildschirmschoner: aus"
+                } else {
+                    "Bildschirmschoner: nach ${appSettings.screensaverMinutes} Minuten ohne Tastendruck"
+                },
+            )
+        }
+
+        Text(
+            text = "Startseite",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            text = "OK blendet eine Zeile ein oder aus, ▲ ▼ verschieben sie. Leere Zeilen erscheinen ohnehin nicht.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+        val layout = appSettings.homeLayout
+        layout.rows.forEach { (kind, shown) ->
+            // key: beim Verschieben wandert die Zeile samt Fokus mit, statt dass der Fokus am Platz bleibt.
+            key(kind) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { viewModel.setHomeLayout(layout.toggle(kind)) },
+                    colors = StreamHubButtons.secondary(),
+                    shape = StreamHubButtons.shape(),
+                    modifier = Modifier.widthIn(min = 360.dp),
+                ) {
+                    Text(text = (if (shown) "✓  " else "–  ") + kind.label + (if (shown) "" else "  (ausgeblendet)"))
+                }
+                // Am Rand bleiben die Knöpfe aktiv (nur ohne Wirkung): deaktivierte sind nicht
+                // anwählbar, der Fokus spränge sonst beim Erreichen des Randes weg.
+                Button(
+                    onClick = { viewModel.setHomeLayout(layout.move(kind, -1)) },
+                    colors = StreamHubButtons.secondary(),
+                    shape = StreamHubButtons.shape(),
+                ) { Text(text = "▲") }
+                Button(
+                    onClick = { viewModel.setHomeLayout(layout.move(kind, 1)) },
+                    colors = StreamHubButtons.secondary(),
+                    shape = StreamHubButtons.shape(),
+                ) { Text(text = "▼") }
+            }
+            }
+        }
+        // Immer da (beim Standard ohne Wirkung): verschwände er nach dem Zurücksetzen, spränge der
+        // Fokus in die Liste - ein zweites OK hätte dort eine Zeile ausgeblendet.
+        Button(
+            onClick = { viewModel.setHomeLayout(HomeLayout.DEFAULT) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) { Text(text = if (layout == HomeLayout.DEFAULT) "Startseite: Standard" else "Startseite zurücksetzen") }
+
+        if (sources.iptv) {
+        Text(
+            text = "Ausgeblendet",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        if (hiddenItems.isEmpty()) {
+            Text(
+                text = "Nichts ausgeblendet. Langes OK auf eine Kategorie oder einen Sender in Live TV blendet aus.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(max = 760.dp),
+            )
+        } else {
+            Text(
+                text = "OK blendet wieder ein.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            hiddenItems.forEach { pref ->
+                Button(
+                    onClick = { viewModel.unhide(pref) },
+                    colors = StreamHubButtons.secondary(),
+                    shape = StreamHubButtons.shape(),
+                ) {
+                    Text(text = (if (pref.key.startsWith("cat:")) "Kategorie: " else "Sender: ") + pref.label)
+                }
+            }
+        }
+        }
+
+        SourcesSection(sources = sources, onAddIptv = onAddIptv, onAddMediaServer = onAddMediaServer)
+
+        Text(
+            text = "Heimserver (optional)",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            text = "Mit einem Redis-Server im Heimnetz teilen sich mehrere Geräte Favoriten, " +
+                "Weiterschauen und die gewählte Senderqualität. Ohne Server bleibt alles auf diesem " +
+                "Gerät. Der Gesehen-Status von Titeln des Medienservers kommt ohnehin direkt vom Medienserver.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+
+        Button(
+            onClick = { viewModel.setEnabled(!settings.enabled) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (settings.enabled) "Abgleich: an" else "Abgleich: aus")
+        }
+
+        Text(
+            text = "Server (Redis)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        StreamHubTextField(
+            value = address ?: settings.address,
+            onValueChange = { address = it },
+            placeholder = "z. B. 192.168.1.10:6379 – leer = kein Server",
+            modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
+        )
+
+        Button(
+            onClick = {
+                address?.let { viewModel.setAddress(it) }
+                viewModel.syncNow()
+            },
+            colors = StreamHubButtons.primary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (syncState is SyncState.Running) "Gleiche ab…" else "Jetzt abgleichen")
+        }
+
+        Text(
+            text = describe(syncState),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (syncState is SyncState.Failure) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+
+        // Sprachbefehle kommen über den Heimserver an - ohne ihn gibt es nichts einzustellen.
+        if (settings.hasServer) {
+        Text(
+            text = "Sprachsteuerung",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        val room = appSettings.room.ifBlank { RemoteControl.defaultRoom() }
+        Text(
+            text = "Hermes schaltet über Home Assistant Sender um, hält an, spult und startet Filme oder " +
+                "Serien. Dafür liegen Senderliste, Fernsehprogramm und was gerade läuft auf demselben " +
+                "Server wie der Geräteabgleich - ohne Zugangsdaten.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+        Button(
+            onClick = { viewModel.setVoiceControl(!appSettings.voiceControl) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (appSettings.voiceControl) "Sprachsteuerung: an" else "Sprachsteuerung: aus")
+        }
+        Button(
+            onClick = { viewModel.nextRoom(room) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = "Dieses Gerät steht im Raum: ${RemoteControl.roomLabel(room)}")
+        }
+        }
+
+        if (sources.iptv) {
+        Text(
+            text = "Senderliste",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            text = channelReloadStatus
+                ?: "Wird bei jedem App-Start und jede Nacht vom Anbieter geholt. Neue Sender im Paket? Dann hier neu laden.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (channelReloadStatus?.startsWith("Senderliste nicht") == true) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+        // Bleibt beim Laden stehen (nur ohne Wirkung) - sonst spränge der Fokus weg.
+        Button(
+            onClick = { if (!channelReloadRunning) onReloadChannels() },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (channelReloadRunning) "Wird geladen…" else "Senderliste jetzt neu laden")
+        }
+
+        if (epgState != null) {
+            Text(
+                text = "Fernsehprogramm",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Text(
+                text = describeEpg(epgState),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (epgState is EpgImportState.Failed) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.widthIn(max = 760.dp),
+            )
+            // Bleibt auch beim Laden stehen (nur ohne Wirkung): verschwand er, sprang der Fokus auf
+            // "Abgleich: an" - ein zweites OK hätte dann den Abgleich ausgeschaltet.
+            val loading = epgState is EpgImportState.Running
+            Button(
+                onClick = { if (!loading) onRefreshEpg() },
+                colors = StreamHubButtons.secondary(),
+                shape = StreamHubButtons.shape(),
+            ) {
+                Text(text = if (loading) "Wird geladen…" else "Programm jetzt neu laden")
+            }
+        }
+        }
+
+        if (statusProvider != null) {
+            StatusSection(statusProvider, appSettings.audioOutput)
+        }
+
+        Text(
+            text = "App",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        // Updates kommen vom Heimserver oder (öffentliche Ausgabe) von GitHub - sonst gibt es nichts zu suchen.
+        if (settings.hasServer || BuildConfig.UPDATE_GITHUB_REPO.isNotBlank()) Button(
+            onClick = onCheckForUpdates,
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = "Nach Update suchen")
+        }
+        if (updateStatus != null) {
+            Text(
+                text = updateStatus,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // Neustart nur nach einem zweiten OK innerhalb weniger Sekunden - ein versehentlicher
+        // Druck beim Durchscrollen soll die App nicht beenden.
+        val context = LocalContext.current
+        var restartArmed by remember { mutableStateOf(false) }
+        LaunchedEffect(restartArmed) {
+            if (restartArmed) {
+                delay(RESTART_CONFIRM_MS)
+                restartArmed = false
+            }
+        }
+        Button(
+            onClick = { if (restartArmed) restartApp(context) else restartArmed = true },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (restartArmed) "Nochmal OK: App wird neu gestartet" else "App neu starten")
+        }
+
+        // Ohne Versionsanzeige sieht man am Gerät nie, welcher Stand gerade installiert ist.
+        val version = remember {
+            runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull().orEmpty()
+        }
+        Text(
+            text = if (version.isEmpty()) "StreamHub" else "StreamHub $version",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 18.dp),
+        )
+    }
+}
+
+/** Welche Quellen eingerichtet sind - und Knöpfe, um eine fehlende nachzuholen. */
+@Composable
+private fun SourcesSection(sources: ConfiguredSources, onAddIptv: () -> Unit, onAddMediaServer: () -> Unit) {
+    Text(
+        text = "Quellen",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+    Text(
+        text = (if (sources.iptv) "Fernsehanbieter: eingerichtet" else "Fernsehanbieter: nicht eingerichtet") +
+            "  ·  " +
+            (if (sources.mediaServer) "Medienserver: eingerichtet" else "Medienserver: nicht eingerichtet") +
+            "  ·  " +
+            (if (sources.share) "Netzwerkordner: eingerichtet" else "Netzwerkordner: nicht eingerichtet"),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.widthIn(max = 760.dp),
+    )
+    if (!sources.iptv) {
+        Button(onClick = onAddIptv, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+            Text(text = "Fernsehanbieter einrichten (Xtream oder M3U-Liste)")
+        }
+    }
+    if (!sources.share) {
+        Button(onClick = onAddIptv, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+            Text(text = "Netzwerkordner einrichten (PC oder NAS)")
+        }
+    }
+    if (!sources.mediaServer) {
+        Button(onClick = onAddMediaServer, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+            Text(text = "Medienserver einrichten (Emby oder Jellyfin)")
+        }
+    }
+}
+
+private const val RESTART_CONFIRM_MS = 4_000L
+
+/**
+ * App ganz beenden und frisch starten (wie Ausschalten und wieder Öffnen): neue Aufgabe mit dem
+ * Startbildschirm anlegen, dann den Prozess beenden - so starten auch Datenbank, Player und alle
+ * Hintergrunddienste neu. Das Gerät selbst neu zu starten darf eine normale App nicht.
+ */
+private fun restartApp(context: Context) {
+    val pm = context.packageManager
+    val launch = pm.getLeanbackLaunchIntentForPackage(context.packageName) ?: pm.getLaunchIntentForPackage(context.packageName) ?: return
+    val component = launch.component ?: return
+    context.startActivity(Intent.makeRestartActivityTask(component))
+    Runtime.getRuntime().exit(0)
+}
+
+private fun describe(state: SyncState): String {
+    val clock = SimpleDateFormat("HH:mm:ss", Locale.GERMANY)
+    return when (state) {
+        SyncState.Idle -> "Noch nicht abgeglichen."
+        SyncState.Running -> "Läuft…"
+        is SyncState.Success ->
+            "${clock.format(Date(state.at))} · ${state.pulled} übernommen, ${state.pushed} gesendet"
+        is SyncState.Failure -> "${clock.format(Date(state.at))} · fehlgeschlagen: ${state.message}"
+    }
+}
+
+private fun describeEpg(state: EpgImportState): String {
+    val stamp = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
+    return when (state) {
+        EpgImportState.Never -> "Noch nicht geladen - passiert automatisch kurz nach dem Start."
+        is EpgImportState.Running -> "Wird geladen… ${"%,d".format(Locale.GERMANY, state.programmes)} Sendungen"
+        is EpgImportState.Done ->
+            "Stand ${stamp.format(Date(state.finishedAt))} · ${"%,d".format(Locale.GERMANY, state.programmes)} Sendungen · " +
+                "wird jede Nacht gegen 4 Uhr aufgefrischt"
+        is EpgImportState.Failed -> buildString {
+            append("Laden fehlgeschlagen: ").append(state.message)
+            if (state.lastSuccessAt > 0) append(" (es gilt der Stand vom ").append(stamp.format(Date(state.lastSuccessAt))).append(")")
+        }
+    }
+}
+
+/** Alles Wichtige auf einen Blick - für die Fehlersuche, ohne an die Geräte heranzumüssen. */
+@Composable
+private fun StatusSection(statusProvider: suspend () -> StatusReport, audioOutput: AudioOutputMode) {
+    val scope = rememberCoroutineScope()
+    var report by remember { mutableStateOf<StatusReport?>(null) }
+    var deviceLines by remember { mutableStateOf<List<StatusLine>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    val context = LocalContext.current
+    fun reload() {
+        if (loading) return
+        loading = true
+        scope.launch {
+            // Bildschirm, HDR und Ton parallel zum Konto - die Display-Abfragen warten eine eben
+            // erst angeforderte Umschaltung ab (beim Verlassen des Players geht es zurück aufs Menü).
+            // runCatching IM async: ein Fehler dort bräche sonst die ganze Coroutine ab (und die App).
+            val device = async { runCatching { deviceStatusLines(context, view.display, audioOutput) }.getOrDefault(emptyList()) }
+            report = runCatching { statusProvider() }.getOrNull()
+            deviceLines = device.await()
+            loading = false
+        }
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    Text(
+        text = "Status",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+    val current = report
+    if (current == null) {
+        Text(
+            text = if (loading) "Wird geprüft…" else "Status nicht verfügbar.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        (current.lines + deviceLines).forEach { line ->
+            Text(
+                text = "${line.label}: ${line.value}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (line.warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.widthIn(max = 820.dp),
+            )
+        }
+        if (current.log.isNotEmpty()) {
+            Text(
+                text = "Fehlerprotokoll (neueste zuerst)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            current.log.forEach { (time, kind, text) ->
+                Text(
+                    text = "${time.substringAfter(' ').take(5)}  $kind: $text",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 820.dp),
+                )
+            }
+        }
+    }
+    // Bleibt beim Prüfen stehen (nur ohne Wirkung) - sonst spränge der Fokus weg.
+    Button(
+        onClick = { reload() },
+        colors = StreamHubButtons.secondary(),
+        shape = StreamHubButtons.shape(),
+    ) {
+        Text(text = if (loading) "Wird geprüft…" else "Status aktualisieren")
+    }
+}
+
+/**
+ * Was das Gerät kann: Bildmodi, HDR, Tonformate über HDMI, eigene Decoder und FFmpeg. Nie auf dem
+ * Hauptthread und nie mitten in einer HDMI-Umschaltung - auf dem Fire TV blockiert dann jeder
+ * Display-Aufruf ~6,6 s (siehe DisplayModeSwitcher). Während der Wiedergabe gibt es die Seite nicht.
+ */
+private suspend fun deviceStatusLines(context: Context, display: Display?, audioOutput: AudioOutputMode): List<StatusLine> {
+    val sinceSwitch = SystemClock.elapsedRealtime() - DisplayModeSwitcher.lastRequestAt
+    if (DisplayModeSwitcher.lastRequestAt > 0 && sinceSwitch < DisplayModeSwitcher.SETTLE_MS) {
+        delay(DisplayModeSwitcher.SETTLE_MS - sinceSwitch)
+    }
+    return withContext(Dispatchers.Default) {
+        buildList {
+            // Bildschirm: welche Modi Fire OS / Android der App anbietet - erklärt, ob 24 Hz möglich ist.
+            display?.let { d ->
+                val mode = d.mode
+                val rates = d.supportedModes
+                    .filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }
+                    .map { it.refreshRate }
+                    .distinct()
+                    .sortedDescending()
+                    .joinToString(" / ") { formatHz(it) }
+                add(StatusLine("Bildschirm", "${mode.physicalWidth}×${mode.physicalHeight} · ${formatHz(mode.refreshRate)} Hz · angeboten: $rates Hz"))
+                add(StatusLine("HDR", describeHdr(d)))
+            }
+
+            val hdmi = AudioOutput.currentCapabilities(context)
+            val passthrough = AudioOutput.passthroughNames(hdmi)
+            // Ohne Meldung vom HDMI-Gerät setzt Media3 eine Standard-Kanalzahl ein - die sagt nichts.
+            val channels = hdmi.maxChannelCount.takeIf { it != AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES.maxChannelCount }
+            add(
+                StatusLine(
+                    "Ton über HDMI",
+                    if (passthrough.isEmpty()) {
+                        "nur PCM" + (channels?.let { " (bis $it Kanäle)" } ?: "") + " – Dolby/DTS dekodiert StreamHub selbst"
+                    } else {
+                        (listOf("PCM" + (channels?.let { " bis $it Kanäle" } ?: "")) + passthrough).joinToString(" · ")
+                    },
+                ),
+            )
+            add(StatusLine("Tonausgabe", "${audioOutput.label} – ${audioOutput.hint}"))
+            if (audioOutput == AudioOutputMode.RECEIVER) {
+                val remembered = AudioOutput.rememberedReceiverNames(context)
+                add(
+                    StatusLine(
+                        "Receiver (gemerkt)",
+                        remembered?.joinToString(" · ") ?: "noch nichts – HDMI hat bisher nur PCM gemeldet",
+                        warn = remembered == null,
+                    ),
+                )
+            }
+            val device = AudioOutput.deviceDecoderNames()
+            add(StatusLine("Decoder im Gerät", device.joinToString(" · ").ifEmpty { "keine für Dolby/DTS" }))
+            val ffmpeg = AudioOutput.ffmpegInfo()
+            add(
+                if (ffmpeg == null) {
+                    StatusLine("FFmpeg", "nicht geladen – Formate ohne Decoder bleiben stumm", warn = true)
+                } else {
+                    StatusLine("FFmpeg ${ffmpeg.first}", ffmpeg.second.joinToString(" · "))
+                },
+            )
+        }
+    }
+}
+
+/** "HDR10 · HLG · Dolby Vision · bis 1000 cd/m²" - was der Fernseher dem Gerät meldet. */
+private fun describeHdr(display: Display): String {
+    val caps = display.hdrCapabilities ?: return "keine Angabe"
+    val types = caps.supportedHdrTypes.sorted().map { type ->
+        when (type) {
+            Display.HdrCapabilities.HDR_TYPE_HDR10 -> "HDR10"
+            Display.HdrCapabilities.HDR_TYPE_HLG -> "HLG"
+            Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION -> "Dolby Vision"
+            4 -> "HDR10+" // HDR_TYPE_HDR10_PLUS, erst ab API 29 als Konstante
+            else -> "Typ $type"
+        }
+    }
+    if (types.isEmpty()) return "kein HDR (der Fernseher meldet keins)"
+    val luminance = caps.desiredMaxLuminance.takeIf { it > 0f && it < 100_000f }?.let { " · bis ${it.toInt()} cd/m²" }.orEmpty()
+    return types.joinToString(" · ") + luminance
+}
+
+/** 59,94 bzw. 50 - zwei Stellen nur, wenn sie etwas sagen. */
+private fun formatHz(rate: Float): String {
+    val text = String.format(Locale.GERMANY, "%.2f", rate)
+    return text.removeSuffix(",00")
+}

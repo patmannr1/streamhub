@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Selbst-Update übers Heimnetz (siehe core/update/AppUpdater). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!--
+      Seit Android 11 sieht eine App fremde Pakete nur, wenn sie sie namentlich eintraegt - ohne
+      das waere SmartTube fuer StreamHub "nicht installiert", obwohl es da ist. Inhalt muss zu
+      SmartTubeLauncher.CANDIDATES passen.
+    -->
+    <queries>
+        <package android:name="org.smarttube.beta" />
+        <package android:name="com.teamsmart.videomanager.tv" />
+        <package android:name="com.liskovsoft.smarttubetv.beta" />
+        <package android:name="com.liskovsoft.smarttubetv" />
+    </queries>
+
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
+    <application
+        android:name=".StreamHubApplication"
+        android:allowBackup="true"
+        android:banner="@drawable/ic_launcher"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.StreamHub"
+        android:usesCleartextTraffic="true">
+        <!-- usesCleartextTraffic: viele Xtream-Codes-Panels laufen nur über HTTP, nicht HTTPS -->
+
+        <!--
+          singleTask: ein Sprachbefehl (Link unten) erreicht die laufende App über onNewIntent, statt
+          eine zweite MainActivity mit eigener Navigation darüberzulegen.
+        -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.StreamHub">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <!--
+              Sprachsteuerung über Hermes: Home Assistant öffnet streamhub://befehl?aktion=…
+              über die Android-TV-Fernbedienung (Shield) bzw. per adb "am start" (Fire TV).
+              Siehe core/remote/RemoteCommand.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="befehl"
+                    android:scheme="streamhub" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".core.update.UpdateStatusReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".core.update.PackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

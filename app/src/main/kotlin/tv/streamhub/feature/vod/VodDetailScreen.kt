@@ -1,0 +1,75 @@
+package tv.streamhub.feature.vod
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import tv.streamhub.R
+import tv.streamhub.core.designsystem.endsAtLabel
+import tv.streamhub.core.designsystem.formatPlaybackTime
+import tv.streamhub.core.designsystem.formatRating
+import tv.streamhub.core.designsystem.parseDurationMs
+import tv.streamhub.core.designsystem.rememberClock
+import tv.streamhub.core.util.ExternalVideoLauncher
+import tv.streamhub.feature.common.DetailHero
+import tv.streamhub.feature.common.HeroActionButton
+import tv.streamhub.feature.common.splitGenres
+
+/**
+ * [resumePositionMs] kommt aus dem lokalen Verlauf (Xtream kennt keinen serverseitigen Stand):
+ * > 0 heißt "angefangen, nicht zu Ende" - dann gibt es "Fortsetzen ab …" plus "Von vorn".
+ */
+@Composable
+fun VodDetailScreen(
+    viewModel: VodDetailViewModel,
+    resumePositionMs: Long,
+    /** Schon zu Ende gesehen (Verlauf) - "✓ Gesehen" bei den Angaben. */
+    watched: Boolean,
+    onPlay: (resumePositionMs: Long) -> Unit,
+) {
+    val detail by viewModel.detail.collectAsState()
+    val context = LocalContext.current
+    // Minütlich neu, damit "Endet um" stimmt, auch wenn die Seite eine Weile offen ist.
+    val clock by rememberClock()
+    val endsAt = remember(detail, resumePositionMs, clock) {
+        parseDurationMs(detail?.duration)?.let { endsAtLabel(it - resumePositionMs) }
+    }
+
+    DetailHero(
+        title = viewModel.item.name,
+        backdropUrl = detail?.backdropUrl,
+        posterUrl = detail?.posterUrl ?: viewModel.item.streamIcon,
+        metaItems = listOfNotNull("✓ Gesehen".takeIf { watched }, detail?.releaseDate?.take(4)) +
+            splitGenres(detail?.genre) + listOfNotNull(detail?.duration, endsAt),
+        rating = formatRating(viewModel.item.rating),
+        plot = detail?.plot,
+        isLoading = detail == null,
+    ) { primaryFocus ->
+        HeroActionButton(
+            text = if (resumePositionMs > 0) "Fortsetzen ab ${formatPlaybackTime(resumePositionMs)}" else "Abspielen",
+            iconRes = R.drawable.ic_play,
+            onClick = { onPlay(resumePositionMs) },
+            modifier = Modifier.focusRequester(primaryFocus),
+        )
+        if (resumePositionMs > 0) {
+            HeroActionButton(
+                text = "Von vorn",
+                iconRes = R.drawable.ic_fast_rewind,
+                onClick = { onPlay(0L) },
+                primary = false,
+            )
+        }
+        val trailerId = detail?.youtubeTrailerId
+        if (!trailerId.isNullOrBlank()) {
+            HeroActionButton(
+                text = "Trailer",
+                iconRes = R.drawable.ic_slideshow,
+                onClick = { ExternalVideoLauncher.open(context, "https://www.youtube.com/watch?v=$trailerId") },
+                primary = false,
+            )
+        }
+    }
+}

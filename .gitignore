@@ -1,0 +1,17 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+*/build/
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+__pycache__/
+
+# Release-Schlüssel der öffentlichen Ausgabe - nie ins Git
+keystore.properties
+*.jks
+*.keystore
