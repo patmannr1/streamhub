@@ -105,11 +105,34 @@ fun SportScreen(
                 val board = current.board
                 if (board.isEmpty) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "Heute und morgen steht kein Fußballspiel im Programm.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = if (current.error != null) {
+                                    "Die Sport-Übersicht ließ sich nicht aufbauen."
+                                } else {
+                                    "Heute und morgen steht kein Fußballspiel im Programm."
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            // Woran es liegt: Spielplan geladen? Sport-Sendungen im Programm? Zu Sendern zugeordnet?
+                            val details = listOfNotNull(
+                                current.error,
+                                current.stats?.let {
+                                    "Spielplan: ${it.fixtures} Spiele · Programm: ${it.epgRows} Sendungen, " +
+                                        "davon ${it.sportRows} sportverdächtig, ${it.programmes} einem Sender zugeordnet"
+                                },
+                            )
+                            if (details.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = details.joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
                     }
                 } else {
                     val rows = remember(board) {

@@ -4,10 +4,13 @@
 #   - oeffentlich → GitHub-Release "v<versionName>" mit der APK - alle anderen
 # Die Geräte fragen beim Start von StreamHub und beim Knopf "Nach Update suchen" nach.
 #
-#   tools/release.sh "Kurz, was neu ist"
-#   NUR_GITHUB=1 tools/release.sh "…"   - eigene Geräte (Redis) auslassen, z. B. zum Testen
+#   tools/release.sh                    - Text aus CHANGELOG.md, Abschnitt "## <versionName>"
+#   tools/release.sh "Kurz, was neu ist" - Text direkt angeben (geht vor CHANGELOG.md)
+#   NUR_GITHUB=1 tools/release.sh       - eigene Geräte (Redis) auslassen, z. B. zum Testen
 #
-# Vorher in app/build.gradle.kts versionCode UND versionName erhöhen. Das Skript prüft zuerst
+# Vorher in app/build.gradle.kts versionCode UND versionName erhöhen und in CHANGELOG.md eintragen,
+# was neu ist. Die App zeigt beim Update alle Abschnitte zwischen installierter und neuer Version
+# (privat: die ganze Datei liegt im Redis, öffentlich: die Texte der GitHub-Releases). Das Skript prüft zuerst
 # alles und bricht ab, bevor etwas veröffentlicht ist. Ein zweiter Lauf mit derselben Version
 # holt nur nach, was beim ersten fehlte (z. B. GitHub nach einem Netzfehler).
 #
@@ -17,10 +20,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NOTES="${1:-}"
-if [ -z "$NOTES" ]; then
-  echo "Bitte kurz angeben, was neu ist:  tools/release.sh \"Was neu ist\"" >&2
-  exit 1
-fi
 
 # SSH-Ziel des Heimservers aus local.properties (nicht im Git); fehlt es, nur GitHub.
 UPDATE_SSH=$(grep -m1 '^streamhub.updateSsh=' local.properties 2>/dev/null | cut -d= -f2- | tr -d '\r' || true)
@@ -31,6 +30,16 @@ REDIS="docker exec -i Redis redis-cli --no-auth-warning"
 CODE=$(grep -m1 'versionCode' app/build.gradle.kts | grep -o '[0-9]\+')
 NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
 TAG="v$NAME"
+
+# Was neu ist: Text als Argument, sonst der Abschnitt dieser Version aus CHANGELOG.md.
+if [ -z "$NOTES" ]; then
+  NOTES=$(bash tools/changelog.sh "$NAME")
+fi
+if [ -z "$NOTES" ]; then
+  echo "Abbruch: in CHANGELOG.md fehlt der Abschnitt \"## $NAME\" - dort eintragen, was neu ist" >&2
+  echo "         (oder den Text direkt angeben: tools/release.sh \"Was neu ist\")." >&2
+  exit 1
+fi
 REPO=$(grep -m1 '^streamhub.githubRepo=' gradle.properties | cut -d= -f2- | tr -d '\r ' || true)
 
 # Öffentlicher Quelltext: eigener Klon des GitHub-Projekts (Standard ../StreamHub-github). Er

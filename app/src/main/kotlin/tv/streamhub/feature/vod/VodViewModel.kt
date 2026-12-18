@@ -122,6 +122,11 @@ class VodViewModel(
             val detail = repository.fetchVodDetail(streamId)
             if (detail == null) infoRequested.remove(streamId) else _info.update { it + (streamId to detail) }
         }
+        // Die nächsten Filme in der Liste gleich mit: wer weiterscrollt, liest ihre Beschreibung ohne
+        // Wartezeit (und auf der Detailseite sind sie ebenfalls schon da).
+        val list = items.value
+        val index = list.indexOfFirst { it.streamId == streamId }
+        if (index >= 0) repository.prefetchVodDetails(list.subList(index + 1, minOf(list.size, index + 1 + INFO_PREFETCH)).map { it.streamId })
     }
 
     fun setUnwatchedOnly(enabled: Boolean) {
@@ -166,3 +171,6 @@ class VodViewModel(
     fun buildStreamUrl(item: VodItemEntity): String? =
         repository.buildVodStreamUrl(item.streamId, item.containerExtension)
 }
+
+/** So viele folgende Filme lädt die Infoleiste vor. */
+private const val INFO_PREFETCH = 2

@@ -76,11 +76,16 @@ Aus demselben Code entstehen zwei Apps (Gradle-Flavors in `app/build.gradle.kts`
 
 #### Update für alle veröffentlichen
 
-`versionCode` und `versionName` in `app/build.gradle.kts` erhöhen, dann:
+`versionCode` und `versionName` in `app/build.gradle.kts` erhöhen und in `CHANGELOG.md` unter
+`## <versionName>` eintragen, was neu ist. Dann:
 
 ```
-tools/release.sh "Kurz, was neu ist"
+tools/release.sh
 ```
+
+Der Abschnitt aus `CHANGELOG.md` wird zum Text des Updates (auf GitHub und im Redis). Die App zeigt
+ihn beim Update-Angebot an - wer Versionen übersprungen hat, sieht alle Abschnitte seit der
+installierten. Ein Text als Argument (`tools/release.sh "Was neu ist"`) geht vor.
 
 Das baut beide Ausgaben, legt die private in den Redis und die öffentliche als GitHub-Release
 `v<versionName>` ab. Vorher prüft es alles (Version erhöht, Schlüssel da, gh angemeldet) und bricht

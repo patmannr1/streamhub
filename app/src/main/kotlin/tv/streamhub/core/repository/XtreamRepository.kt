@@ -23,9 +23,18 @@ import tv.streamhub.core.livetv.ChannelGroup
 import tv.streamhub.core.livetv.ChannelGrouping
 import tv.streamhub.core.livetv.M3uParser
 import tv.streamhub.core.livetv.M3uPlaylist
+import androidx.sqlite.db.SimpleSQLiteQuery
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import tv.streamhub.core.database.CatalogSearch
+import tv.streamhub.core.network.textOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -108,6 +117,9 @@ data class VodDetail(
     val releaseDate: String?,
     val duration: String?,
     val youtubeTrailerId: String?,
+    /** Regie und Darsteller, wie das Panel sie liefert (kommagetrennt) - nicht jeder Anbieter füllt sie. */
+    val director: String? = null,
+    val cast: String? = null,
 )
 
 /**
@@ -130,6 +142,11 @@ class XtreamRepository(
 ) {
     private var api: XtreamApiService? = null
     private var credentials: XtreamCredentials? = null
+        set(value) {
+            // Anderer Anbieter oder anderes Konto: dieselbe Stream-ID ist dort ein anderer Film.
+            if (value?.serverUrl != field?.serverUrl || value?.username != field?.username) clearVodDetails()
+            field = value
+        }
 
     /** M3U-Liste: Sender-Nummer → Adresse. null = noch nicht aus der Datenbank gelesen. */
     @Volatile
@@ -677,11 +694,77 @@ class XtreamRepository(
         return "$base/movie/${creds.username}/${creds.password}/$streamId.$ext"
     }
 
+    // ---------- Filmdetails mit Zwischenspeicher ----------
+
     /**
-     * Erweiterte Filmdetails (großes Bild, Beschreibung, Trailer) für den Detailscreen.
-     * youtube_trailer liefert bei manchen Anbietern nichts (Panel-abhängig, nicht steuerbar).
+     * Filmdetails der zuletzt gezeigten Titel. Beim Blättern auf der Detailseite und in der
+     * Infoleiste des Rasters sind sie so sofort da, [prefetchVodDetails] lädt die Nachbarn schon,
+     * während man noch liest. Nur im Speicher - Beschreibungen ändern sich selten, nach einem
+     * Neustart lädt der erste Aufruf neu.
+     */
+    private val vodDetailLock = Any()
+    private val vodDetailCache = object : LinkedHashMap<Int, VodDetail>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, VodDetail>?): Boolean =
+            size > VOD_DETAIL_CACHE_SIZE
+    }
+
+    /** Laufende Abrufe: wer einen Titel öffnet, der gerade vorgeladen wird, wartet auf denselben Abruf. */
+    private val vodDetailLoads = HashMap<Int, Deferred<VodDetail?>>()
+
+    /** Steigt bei jedem Kontowechsel - Abrufe fürs alte Konto landen danach nicht mehr im Speicher. */
+    private var vodDetailGeneration = 0
+
+    /** Eigener Bereich: ein Abruf läuft weiter, wenn man schon weitergeblättert hat - das Ergebnis bleibt im Speicher. */
+    private val detailScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Erweiterte Filmdetails (großes Bild, Beschreibung, Trailer, Regie, Darsteller) für Detailscreen,
+     * Infoleiste und Bildschirmschoner. null = nicht eingeloggt oder der Abruf ist fehlgeschlagen
+     * (dann versucht es der nächste Aufruf neu).
      */
     suspend fun fetchVodDetail(streamId: Int): VodDetail? {
+        val load = synchronized(vodDetailLock) {
+            vodDetailCache[streamId]?.let { return it }
+            vodDetailLoads.getOrPut(streamId) {
+                detailScope.async(start = CoroutineStart.LAZY) { loadVodDetail(streamId) }
+            }
+        }
+        load.start()
+        return load.await()
+    }
+
+    /** Details im Hintergrund vorladen (Nachbarn auf der Detailseite, im Raster). Schon Geladenes kostet nichts. */
+    fun prefetchVodDetails(streamIds: List<Int>) {
+        if (api == null) return
+        streamIds.distinct().forEach { id -> detailScope.launch { fetchVodDetail(id) } }
+    }
+
+    private fun clearVodDetails() {
+        synchronized(vodDetailLock) {
+            vodDetailGeneration++
+            vodDetailCache.clear()
+            vodDetailLoads.clear()
+        }
+    }
+
+    private suspend fun loadVodDetail(streamId: Int): VodDetail? {
+        val generation = synchronized(vodDetailLock) { vodDetailGeneration }
+        var detail: VodDetail? = null
+        try {
+            detail = requestVodDetail(streamId)
+            return detail
+        } finally {
+            synchronized(vodDetailLock) {
+                if (generation == vodDetailGeneration) {
+                    vodDetailLoads.remove(streamId)
+                    detail?.let { vodDetailCache[streamId] = it }
+                }
+            }
+        }
+    }
+
+    /** youtube_trailer, director und cast liefert nicht jeder Anbieter (Panel-abhängig, nicht steuerbar). */
+    private suspend fun requestVodDetail(streamId: Int): VodDetail? {
         val api = api ?: return null
         val creds = credentials ?: return null
         return try {
@@ -694,6 +777,9 @@ class XtreamRepository(
                 releaseDate = info.releasedate?.takeIf { it.isNotBlank() },
                 duration = info.duration?.takeIf { it.isNotBlank() },
                 youtubeTrailerId = info.youtubeTrailer?.takeIf { it.isNotBlank() },
+                director = info.director.textOrNull(),
+                // Manche Panels füllen "cast", andere "actors" - beides heißt dasselbe.
+                cast = info.cast.textOrNull() ?: info.actors.textOrNull(),
             )
         } catch (e: Exception) {
             null
@@ -832,6 +918,7 @@ class XtreamRepository(
      */
     suspend fun sportCandidates(from: Long, to: Long): List<Pair<EpgCandidate<LiveChannelEntity>, Boolean>> {
         val rows = epgDao.sportCandidates(from, to)
+        lastSportRows = rows.size
         if (rows.isEmpty()) return emptyList()
         val channels = programChannels(rows.map { it.epgChannelId }.distinct())
         val seen = HashSet<String>()
@@ -841,6 +928,13 @@ class XtreamRepository(
             EpgCandidate(shown.channel, shown.channel.name, row.title, row.startMillis, row.endMillis) to shown.preferred
         }
     }
+
+    /** Sportverdächtige Sendungen vor dem Abgleich mit der Senderliste (Anzeige bei leerer Übersicht). */
+    @Volatile
+    var lastSportRows: Int = 0
+        private set
+
+    suspend fun epgProgramCount(): Int = epgDao.count()
 
     private class ProgramChannel(val channel: LiveChannelEntity, val preferred: Boolean)
 
@@ -913,15 +1007,26 @@ class XtreamRepository(
     /** Das vorgeladene Programm ohne Beschreibungen, ab [from] - nach EPG-Kennung und Beginn sortiert. */
     suspend fun epgExportRows(from: Long): List<EpgExportRow> = epgDao.exportRows(from)
 
-    /** Ein Treffer pro Sender (beste bzw. gewählte Variante), benannt ohne Qualitätszusatz. */
-    suspend fun searchChannels(query: String): List<LiveChannelEntity> =
-        ChannelGrouping.group(liveTvDao.search(query), variantPrefs())
+    /**
+     * Ein Treffer pro Sender (beste bzw. gewählte Variante), benannt ohne Qualitätszusatz. Wie bei
+     * Filmen und Serien zählen die einzelnen Wörter, nicht ihre Reihenfolge (siehe [CatalogSearch]).
+     */
+    suspend fun searchChannels(query: String): List<LiveChannelEntity> {
+        val sql = catalogSearch("live_channels", query, CHANNEL_SEARCH_SCAN) ?: return emptyList()
+        return ChannelGrouping.group(liveTvDao.search(sql), variantPrefs())
             .map { it.best.copy(name = it.displayName) }
             .take(25)
+    }
 
-    suspend fun searchVod(query: String): List<VodItemEntity> = vodDao.search(query)
+    suspend fun searchVod(query: String): List<VodItemEntity> =
+        catalogSearch("vod_items", query, CATALOG_SEARCH_LIMIT)?.let { vodDao.search(it) }.orEmpty()
 
-    suspend fun searchSeries(query: String): List<SeriesEntity> = seriesDao.search(query)
+    suspend fun searchSeries(query: String): List<SeriesEntity> =
+        catalogSearch("series", query, CATALOG_SEARCH_LIMIT)?.let { seriesDao.search(it) }.orEmpty()
+
+    private fun catalogSearch(table: String, query: String, limit: Int): SimpleSQLiteQuery? =
+        CatalogSearch.build(table, column = "name", query = query, orderBy = "name", limit = limit)
+            ?.let { (sql, args) -> SimpleSQLiteQuery(sql, args.toTypedArray()) }
 
     private companion object {
         /** Kategorie für Sender, denen die M3U-Liste keine Gruppe gibt. */
@@ -938,5 +1043,13 @@ class XtreamRepository(
 
         /** Mehr Rohtreffer als angezeigt: ausgeblendete Sender und Dubletten fallen noch heraus. */
         const val PROGRAM_SEARCH_SCAN = 300
+
+        const val CATALOG_SEARCH_LIMIT = 25
+
+        /** Sender-Rohtreffer enthalten noch alle Qualitätsvarianten (HD, FHD …) - zusammengefasst wird danach. */
+        const val CHANNEL_SEARCH_SCAN = 100
+
+        /** Etwa so viele Filme, wie man in einer Sitzung durchblättert - ein paar hundert KB. */
+        const val VOD_DETAIL_CACHE_SIZE = 300
     }
 }

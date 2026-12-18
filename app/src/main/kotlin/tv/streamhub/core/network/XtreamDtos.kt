@@ -2,6 +2,8 @@ package tv.streamhub.core.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
@@ -106,6 +108,11 @@ data class XtreamVodInfoDto(
     val releasedate: String? = null,
     val duration: String? = null,
     @SerialName("youtube_trailer") val youtubeTrailer: String? = null,
+    // Als JsonElement: je nach Panel Text, Liste oder ganz fehlend - ein falscher Typ darf nicht die
+    // ganze Antwort (und damit die Beschreibung) kosten. Lesen über textOrNull().
+    val director: JsonElement? = null,
+    val cast: JsonElement? = null,
+    val actors: JsonElement? = null,
 )
 
 @Serializable
@@ -128,6 +135,13 @@ data class XtreamSeriesDto(
 
 /** "7" / 7 → Zahl; leer, fehlend oder Unsinn → 0. Panels liefern dasselbe Feld mal als Text, mal als Zahl. */
 fun JsonPrimitive?.toIntOrZero(): Int = this?.contentOrNull?.trim()?.toIntOrNull() ?: 0
+
+/** "A, B" / ["A", "B"] → "A, B"; leer, null oder etwas anderes → null. */
+fun JsonElement?.textOrNull(): String? = when (this) {
+    is JsonPrimitive -> contentOrNull
+    is JsonArray -> mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+    else -> null
+}?.trim()?.takeIf { it.isNotEmpty() }
 
 /** "1699999999" / 1699999999 → Epoch-Millis; 0, leer oder Unsinn → null. */
 fun JsonPrimitive?.toEpochMillisOrNull(): Long? =

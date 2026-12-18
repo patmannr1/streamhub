@@ -4,7 +4,9 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Transaction
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -16,7 +18,6 @@ interface LiveTvDao {
     @Query("SELECT * FROM live_channels WHERE categoryId = :categoryId ORDER BY num, name")
     fun observeChannels(categoryId: String): Flow<List<LiveChannelEntity>>
 
-    // Großzügiges Limit: die Treffer enthalten noch alle Qualitätsvarianten, zusammengefasst wird danach.
     @Query("SELECT * FROM live_channels WHERE streamId = :streamId")
     suspend fun channel(streamId: Int): LiveChannelEntity?
 
@@ -32,8 +33,12 @@ interface LiveTvDao {
     @Query("SELECT * FROM live_channels WHERE epgChannelId IN (:epgChannelIds)")
     suspend fun channelsWithEpgIds(epgChannelIds: List<String>): List<LiveChannelEntity>
 
-    @Query("SELECT * FROM live_channels WHERE name LIKE '%' || :query || '%' ORDER BY name LIMIT 100")
-    suspend fun search(query: String): List<LiveChannelEntity>
+    /**
+     * Suche nach Wörtern - die Abfrage baut [CatalogSearch]. Großzügiges Limit: die Treffer enthalten
+     * noch alle Qualitätsvarianten, zusammengefasst wird danach.
+     */
+    @RawQuery
+    suspend fun search(query: SupportSQLiteQuery): List<LiveChannelEntity>
 
     /** Zweite Programmquelle (core/epg/ExtraEpg): Kennung eines Senders umstellen. */
     @Query("UPDATE live_channels SET epgChannelId = :epgChannelId WHERE streamId = :streamId")

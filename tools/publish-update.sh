@@ -2,7 +2,8 @@
 # Baut die private Ausgabe und legt sie als Update in den Redis auf dem Heimserver. Die eigenen
 # Geräte bieten das Update beim nächsten Start von StreamHub an.
 #
-#   tools/publish-update.sh "Kurz, was neu ist"
+#   tools/publish-update.sh                      - Text aus CHANGELOG.md, Abschnitt "## <versionName>"
+#   tools/publish-update.sh "Kurz, was neu ist"  - Text direkt angeben
 #
 # Vorher in app/build.gradle.kts versionCode erhöhen (und versionName anpassen) - Geräte bieten nur
 # Versionen an, deren versionCode größer ist als der installierte.
@@ -28,6 +29,7 @@ CODE=$(grep -m1 'versionCode' app/build.gradle.kts | grep -o '[0-9]\+')
 NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
 SHA=$(sha256sum "$APK" | cut -d' ' -f1)
 SIZE=$(wc -c < "$APK" | tr -d ' ')
+[ -n "$NOTES" ] || NOTES=$(bash tools/changelog.sh "$NAME")
 
 # Reihenfolge ist Absicht: erst Datei und Prüfsumme, zuletzt die Versionsnummer. Ein Gerät, das
 # dazwischen nachfragt, sieht noch die alte Nummer und lädt nichts Halbes.
@@ -40,6 +42,13 @@ fi
 printf '%s' "$SHA" | "${SSH[@]}" "$REDIS -x SET streamhub:update:sha256" > /dev/null
 printf '%s' "$NAME" | "${SSH[@]}" "$REDIS -x SET streamhub:update:versionName" > /dev/null
 printf '%s' "$NOTES" | "${SSH[@]}" "$REDIS -x SET streamhub:update:notes" > /dev/null
+# Die ganze Änderungsliste: wer Versionen übersprungen hat, sieht im Update-Dialog alle Abschnitte
+# zwischen seiner und der neuen Version (core/update/ReleaseNotes.kt).
+if [ -f CHANGELOG.md ]; then
+  tr -d '\r' < CHANGELOG.md | "${SSH[@]}" "$REDIS -x SET streamhub:update:changelog" > /dev/null
+else
+  "${SSH[@]}" "$REDIS DEL streamhub:update:changelog" > /dev/null
+fi
 "${SSH[@]}" "$REDIS SET streamhub:update:versionCode $CODE" > /dev/null
 
 echo "Veröffentlicht: StreamHub $NAME (versionCode $CODE), $SIZE Bytes, sha256 $SHA"

@@ -20,7 +20,13 @@ private const val REFRESH_MS = 60_000L
 
 sealed interface SportUiState {
     data object Loading : SportUiState
-    data class Ready(val board: SportBoard<LiveChannelEntity>, val at: Long) : SportUiState
+    /** [error]: Aufbau gescheitert; [stats]: Zahlen des letzten Aufbaus (für die leere Übersicht). */
+    data class Ready(
+        val board: SportBoard<LiveChannelEntity>,
+        val at: Long,
+        val error: String? = null,
+        val stats: SportRepository.Stats? = null,
+    ) : SportUiState
 }
 
 class SportViewModel(private val repository: SportRepository) : ViewModel() {
@@ -38,8 +44,21 @@ class SportViewModel(private val repository: SportRepository) : ViewModel() {
 
     suspend fun refresh(scores: Boolean) = loading.withLock {
         runCatching { repository.board(scores) }
-            .onSuccess { _state.value = SportUiState.Ready(it, System.currentTimeMillis()) }
-            .onFailure { if (_state.value is SportUiState.Loading) _state.value = SportUiState.Ready(SportBoard.empty(), System.currentTimeMillis()) }
+            .onSuccess { _state.value = SportUiState.Ready(it, System.currentTimeMillis(), stats = repository.lastStats) }
+            .onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("StreamHubSport", "Übersicht nicht aufgebaut", e)
+                // Eine schon angezeigte Übersicht bleibt stehen; sonst den Fehler zeigen statt "kein Spiel".
+                val current = _state.value
+                if (current !is SportUiState.Ready || current.board.isEmpty) {
+                    _state.value = SportUiState.Ready(
+                        SportBoard.empty(),
+                        System.currentTimeMillis(),
+                        error = "${e.javaClass.simpleName}: ${e.message.orEmpty()}".take(300),
+                        stats = repository.lastStats,
+                    )
+                }
+            }
     }
 
     /** Solange der Bildschirm offen ist: jede Minute neu (läuft in dessen LaunchedEffect). */

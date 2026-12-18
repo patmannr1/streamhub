@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ListPrefEntity::class,
         EpgProgramEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -155,13 +155,29 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v13 → v14: Indizes für die Spalten, nach denen Listen gefiltert und sortiert werden. Namen
+         * genau so, wie Room sie aus `@Entity(indices = …)` bildet (index_<Tabelle>_<Spalte>) -
+         * sonst scheitert die Schema-Prüfung beim Öffnen.
+         */
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_live_channels_categoryId` ON `live_channels` (`categoryId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_live_channels_epgChannelId` ON `live_channels` (`epgChannelId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_items_categoryId` ON `vod_items` (`categoryId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_items_addedAt` ON `vod_items` (`addedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_series_categoryId` ON `series` (`categoryId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_series_lastModifiedAt` ON `series` (`lastModifiedAt`)")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "streamhub.db")
                 // Seit M6.6 enthält watch_history echten Wiedergabefortschritt - ab jetzt echte
                 // Migrationen statt destruktivem Fallback. Nur ein Downgrade (älteres APK zurück-
                 // spielen) darf die DB noch verwerfen; ein vergessener Migrationspfad crasht laut,
                 // statt den Verlauf stillschweigend zu löschen.
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }

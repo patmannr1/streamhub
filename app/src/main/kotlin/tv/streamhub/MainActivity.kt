@@ -107,6 +107,7 @@ import tv.streamhub.feature.common.AppSection
 import tv.streamhub.feature.common.DetailPager
 import tv.streamhub.feature.common.LocalMiniPlayerSlot
 import tv.streamhub.feature.common.LocalSources
+import tv.streamhub.feature.common.UpdateDialog
 import tv.streamhub.feature.common.neighbours
 import tv.streamhub.feature.common.splitGenres
 import tv.streamhub.feature.epg.EpgGuideScreen
@@ -1310,13 +1311,10 @@ private fun AppRoot(
     }
 
     updateOffer?.let { offer ->
-        ContextMenu(
-            title = "Update verfügbar: StreamHub ${offer.versionName}",
-            subtitle = offer.notes,
-            actions = listOf(
-                MenuAction("Jetzt aktualisieren", R.drawable.ic_arrow_upward) { installUpdate() },
-                MenuAction("Später", R.drawable.ic_close) {},
-            ),
+        UpdateDialog(
+            update = offer,
+            installedVersion = appUpdater.installedVersionName(),
+            onInstall = { installUpdate() },
             onDismiss = { updateOffer = null },
         )
     }
@@ -2001,6 +1999,11 @@ private fun AppRoot(
                 null
             }
             val (index, previous, next) = neighbours(current.siblings) { it.streamId == current.item.streamId }
+            // Nachbarn vorladen, während man liest: Blättern zeigt ihre Beschreibung dann sofort.
+            LaunchedEffect(current.item.streamId) {
+                val afterNext = if (index >= 0) current.siblings.getOrNull(index + 2) else null
+                repository.prefetchVodDetails(listOfNotNull(next, previous, afterNext).map { it.streamId })
+            }
             fun pageTo(item: VodItemEntity) {
                 listModel?.moveGridFocusTo(item.streamId)
                 screen = current.copy(item = item)

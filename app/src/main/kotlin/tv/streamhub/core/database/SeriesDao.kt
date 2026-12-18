@@ -4,7 +4,9 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Transaction
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -16,8 +18,9 @@ interface SeriesDao {
     @Query("SELECT * FROM series WHERE categoryId = :categoryId ORDER BY name")
     fun observeSeries(categoryId: String): Flow<List<SeriesEntity>>
 
-    @Query("SELECT * FROM series WHERE name LIKE '%' || :query || '%' ORDER BY name LIMIT 25")
-    suspend fun search(query: String): List<SeriesEntity>
+    /** Suche nach Wörtern - die Abfrage baut [CatalogSearch]. */
+    @RawQuery
+    suspend fun search(query: SupportSQLiteQuery): List<SeriesEntity>
 
     /** Gemerkte Serien, zuletzt gemerkte zuerst. */
     @Query(

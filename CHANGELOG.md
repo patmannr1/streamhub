@@ -1,0 +1,24 @@
+# Änderungen
+
+Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <versionName>` (wie in
+`app/build.gradle.kts`), darunter Stichpunkte. `tools/release.sh` nimmt den Abschnitt der aktuellen
+Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
+und der neuen Version.
+
+## 0.9.17
+
+- Filmbeschreibungen erscheinen beim Blättern sofort: die nächsten Filme werden schon vorgeladen, bereits gesehene bleiben im Speicher
+- Suche findet Titel auch mit Wörtern in anderer Reihenfolge („herr ringe“ → „Der Herr der Ringe“), Umlaute unabhängig von Groß- und Kleinschreibung
+- Filmseite zeigt Regie und Darsteller, wenn der Anbieter sie liefert
+- Listen und Kategorien öffnen bei großen Katalogen schneller
+- Der Update-Hinweis zeigt jetzt, was neu ist - wer Versionen übersprungen hat, sieht alles seit der installierten
+- Sport: leere Übersicht zeigt Fehler und Zahlen statt nur „kein Spiel“
+
+## 0.9.16
+
+Erste öffentliche Ausgabe von StreamHub.
+
+- Live TV, Filme und Serien über einen Xtream-Zugang oder eine M3U-Wiedergabeliste (Programm über eine XMLTV-Adresse)
+- Emby oder Jellyfin als Medienserver
+- Netzwerkordner (SMB) auf PC oder NAS
+- Updates werden beim Start der App angeboten

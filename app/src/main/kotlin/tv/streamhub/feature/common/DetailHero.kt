@@ -86,6 +86,8 @@ fun DetailHero(
     requestInitialFocus: Boolean = layout == DetailHeroLayout.Fullscreen,
     /** Farbe des Verlaufs - dunkle Plakatfarbe (siehe rememberDetailTint); Serien geben sie auch der Seite darunter. */
     tint: Color = rememberDetailTint(posterUrl),
+    /** Kleine Zeile unter der Beschreibung, etwa "Regie: … · Mit: …". */
+    credits: String? = null,
     actions: @Composable RowScope.(primaryFocus: FocusRequester) -> Unit,
 ) {
     val primaryFocus = remember { FocusRequester() }
@@ -249,6 +251,17 @@ fun DetailHero(
                         )
                     }
                 }
+            }
+
+            if (!isLoading && !credits.isNullOrBlank()) {
+                Text(
+                    text = credits,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp),
+                )
             }
 
             Row(

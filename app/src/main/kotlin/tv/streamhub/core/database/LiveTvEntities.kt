@@ -1,6 +1,7 @@
 package tv.streamhub.core.database
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "live_categories")
@@ -9,7 +10,12 @@ data class LiveCategoryEntity(
     val categoryName: String,
 )
 
-@Entity(tableName = "live_channels")
+// Indizes seit DB v14 (Migration in AppDatabase): Kategorie öffnen und Programm-Zuordnung ohne
+// Durchsuchen der ganzen Tabelle - Anbieterlisten haben schnell zehntausende Sender.
+@Entity(
+    tableName = "live_channels",
+    indices = [Index("categoryId"), Index("epgChannelId")],
+)
 data class LiveChannelEntity(
     @PrimaryKey val streamId: Int,
     val name: String,

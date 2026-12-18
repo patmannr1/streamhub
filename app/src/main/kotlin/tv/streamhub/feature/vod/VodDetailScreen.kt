@@ -13,6 +13,7 @@ import tv.streamhub.core.designsystem.formatPlaybackTime
 import tv.streamhub.core.designsystem.formatRating
 import tv.streamhub.core.designsystem.parseDurationMs
 import tv.streamhub.core.designsystem.rememberClock
+import tv.streamhub.core.repository.VodDetail
 import tv.streamhub.core.util.ExternalVideoLauncher
 import tv.streamhub.feature.common.DetailHero
 import tv.streamhub.feature.common.HeroActionButton
@@ -47,6 +48,7 @@ fun VodDetailScreen(
         rating = formatRating(viewModel.item.rating),
         plot = detail?.plot,
         isLoading = detail == null,
+        credits = detail?.let(::creditsLine),
     ) { primaryFocus ->
         HeroActionButton(
             text = if (resumePositionMs > 0) "Fortsetzen ab ${formatPlaybackTime(resumePositionMs)}" else "Abspielen",
@@ -73,3 +75,9 @@ fun VodDetailScreen(
         }
     }
 }
+
+/** "Regie: … · Mit: A, B, C, D" - Darsteller nur die ersten vier, die Liste der Panels ist oft lang. */
+private fun creditsLine(detail: VodDetail): String? = listOfNotNull(
+    detail.director?.let { "Regie: $it" },
+    detail.cast?.let { cast -> "Mit: " + cast.split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(4).joinToString(", ") },
+).joinToString(" · ").takeIf { it.isNotEmpty() }

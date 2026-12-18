@@ -68,6 +68,16 @@ class SportRepository(
 
     private val cache = HashMap<String, Cached>()
 
+    /**
+     * Zahlen des letzten Aufbaus - für die leere Übersicht, damit sichtbar ist, woran es liegt
+     * (Spielplan nicht geladen, keine passenden Sendungen im Programm …).
+     */
+    data class Stats(val fixtures: Int, val sportRows: Int, val programmes: Int, val epgRows: Int)
+
+    @Volatile
+    var lastStats: Stats? = null
+        private set
+
     fun observeFavoriteTeams(): Flow<Set<String>> =
         xtream.observeListPrefs().map { prefs -> favoriteKeys(prefs.values) }
 
@@ -87,6 +97,7 @@ class SportRepository(
         val now = System.currentTimeMillis()
         val apiMatches = apiMatches(now, scores)
         val candidates = xtream.sportCandidates(now - LOOKBACK_MS, SportBoardBuilder.dayStart(now, java.util.TimeZone.getDefault(), 2))
+        lastStats = Stats(apiMatches.size, xtream.lastSportRows, candidates.size, xtream.epgProgramCount())
         val preferred = candidates.filter { it.second }.mapTo(HashSet()) { it.first.channel.streamId }
         val favorites = favoriteKeys(xtream.observeListPrefs().first().values)
         val board = SportBoardBuilder.build(

@@ -26,7 +26,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
-data class AvailableUpdate(val versionCode: Int, val versionName: String, val notes: String?)
+/**
+ * Ein angebotenes Update. [changes] enthält alle Versionen zwischen der installierten und dieser,
+ * neueste zuerst - leer, wenn beim Veröffentlichen nichts dazu hinterlegt wurde.
+ */
+data class AvailableUpdate(val versionCode: Int, val versionName: String, val changes: List<ReleaseNotes>)
 
 sealed interface UpdateResult {
     /** Datei liegt beim Paketinstaller - als Nächstes fragt Android selbst nach. */
@@ -86,10 +90,19 @@ class AppUpdater(
             RedisClient(host, port).use { redis ->
                 val code = redis.get(KEY_VERSION_CODE)?.trim()?.toIntOrNull() ?: return@use null
                 if (code <= installedVersionCode()) return@use null
+                val name = redis.get(KEY_VERSION_NAME)?.trim()?.takeIf { it.isNotEmpty() } ?: code.toString()
+                // Ganze CHANGELOG.md (seit publish-update.sh sie mit ablegt): so sieht auch, wer
+                // Versionen übersprungen hat, alles dazwischen. Ältere Updates haben nur "notes".
+                val changelog = runCatching { redis.get(KEY_CHANGELOG) }.getOrNull()
                 AvailableUpdate(
                     versionCode = code,
-                    versionName = redis.get(KEY_VERSION_NAME)?.trim()?.takeIf { it.isNotEmpty() } ?: code.toString(),
-                    notes = redis.get(KEY_NOTES)?.trim()?.takeIf { it.isNotEmpty() },
+                    versionName = name,
+                    changes = collectReleaseNotes(
+                        entries = changelog?.let(::parseChangelog).orEmpty(),
+                        installed = installedVersionName(),
+                        offered = name,
+                        latestNotes = redis.get(KEY_NOTES),
+                    ),
                 )
             }
         }.onFailure { Log.w(TAG, "Update-Prüfung fehlgeschlagen", it) }.getOrNull()
@@ -172,14 +185,44 @@ class AppUpdater(
             // "sha256:…" - neuere GitHub-Antworten nennen die Prüfsumme der Datei mit.
             val sha = asset["digest"]?.jsonPrimitive?.contentOrNull?.removePrefix("sha256:")
             githubAsset = url to sha
+            val name = tag.removePrefix("v")
             AvailableUpdate(
                 // GitHub kennt keinen versionCode - verglichen wird über die Versionsnummer im Tag.
                 versionCode = 0,
-                versionName = tag.removePrefix("v"),
-                notes = release["body"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+                versionName = name,
+                changes = collectReleaseNotes(
+                    entries = githubReleaseNotes(),
+                    installed = installedVersionName(),
+                    offered = name,
+                    latestNotes = release["body"]?.jsonPrimitive?.contentOrNull,
+                ),
             )
         }
     }.onFailure { Log.w(TAG, "GitHub-Update-Prüfung fehlgeschlagen", it) }.getOrNull()
+
+    /**
+     * Texte der letzten GitHub-Releases - für alle Versionen, die seit der installierten dazugekommen
+     * sind. Entwürfe und Vorabversionen zählen nicht (die bietet auch "latest" nicht an). Geht die
+     * Abfrage schief, bleibt es beim Text des neuesten Release.
+     */
+    private fun githubReleaseNotes(): List<ReleaseNotes> = runCatching {
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/$githubRepo/releases?per_page=$GITHUB_RELEASES_PAGE")
+            .header("Accept", "application/vnd.github+json")
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use emptyList<ReleaseNotes>()
+            Json.parseToJsonElement(response.body?.string().orEmpty()).jsonArray.mapNotNull { element ->
+                val release = element.jsonObject
+                val draft = release["draft"]?.jsonPrimitive?.contentOrNull == "true"
+                val prerelease = release["prerelease"]?.jsonPrimitive?.contentOrNull == "true"
+                if (draft || prerelease) return@mapNotNull null
+                val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val body = release["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                ReleaseNotes(tag.removePrefix("v").removePrefix("V"), cleanNotes(body))
+            }
+        }
+    }.onFailure { Log.w(TAG, "GitHub-Änderungsliste nicht geladen", it) }.getOrDefault(emptyList())
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -189,9 +232,13 @@ class AppUpdater(
         const val KEY_VERSION_CODE = "streamhub:update:versionCode"
         const val KEY_VERSION_NAME = "streamhub:update:versionName"
         const val KEY_NOTES = "streamhub:update:notes"
+        /** Die ganze CHANGELOG.md, abgelegt von tools/publish-update.sh. */
+        const val KEY_CHANGELOG = "streamhub:update:changelog"
         const val KEY_APK = "streamhub:update:apk"
         const val KEY_SHA256 = "streamhub:update:sha256"
         private const val DOWNLOAD_TIMEOUT_MS = 30_000
+        /** Wer mehr als so viele Releases übersprungen hat, sieht die ältesten nicht mehr. */
+        private const val GITHUB_RELEASES_PAGE = 30
     }
 }
 
