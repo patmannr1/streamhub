@@ -133,6 +133,10 @@ import tv.streamhub.feature.mymedia.PhotoViewerScreen
 import tv.streamhub.feature.mymedia.PhotoViewerViewModel
 import tv.streamhub.feature.player.PlayerScreen
 import tv.streamhub.feature.player.PlayerSessionEvent
+import tv.streamhub.core.festive.FestiveMoment
+import tv.streamhub.feature.festive.FestiveDecor
+import tv.streamhub.feature.festive.FestiveStyle
+import tv.streamhub.feature.festive.rememberFestiveMoment
 import tv.streamhub.feature.screensaver.Screensaver
 import tv.streamhub.feature.screensaver.ScreensaverDetail
 import tv.streamhub.feature.screensaver.ScreensaverSlide
@@ -1734,6 +1738,15 @@ private fun AppRoot(
         }
     }
 
+    // Festliche Deko: das Fest von heute, oder eins aus der Vorschau in den Einstellungen. Die
+    // Vorschau endet mit dem Verlassen der Startseite bzw. des Bildschirmschoners.
+    val festiveToday by rememberFestiveMoment(appSettings.festiveDecor)
+    var homePreview by remember { mutableStateOf<FestiveMoment?>(null) }
+    var saverPreview by remember { mutableStateOf<FestiveMoment?>(null) }
+    val saverVisible by screensaverVisible.collectAsState()
+    LaunchedEffect(screen) { if (screen !is Screen.Home) homePreview = null }
+    LaunchedEffect(saverVisible) { if (!saverVisible) saverPreview = null }
+
     when (val current = screen) {
         is Screen.Settings -> {
             val viewModel: SettingsViewModel = viewModel(
@@ -1753,6 +1766,16 @@ private fun AppRoot(
                 onAddIptv = { screen = Screen.AddIptv },
                 // Die Emby-Anmeldung steckt schon in "Meine Medien" (erscheint ohne Server dort).
                 onAddMediaServer = { screen = Screen.MyMedia },
+                onPreviewFestival = { festival, style ->
+                    val preview = FestiveMoment.preview(festival)
+                    if (style == FestiveStyle.HOME) {
+                        homePreview = preview
+                        screen = Screen.Home
+                    } else {
+                        saverPreview = preview
+                        screensaverVisible.value = true
+                    }
+                },
             )
         }
 
@@ -1895,6 +1918,9 @@ private fun AppRoot(
                     }
                 },
             )
+            // Nicht neben dem Mini-Player und nicht unter dem Bildschirmschoner (der hat seine eigene).
+            val festive = homePreview ?: festiveToday.takeIf { !playbackActive }
+            if (festive != null && !saverVisible) FestiveDecor(festive, FestiveStyle.HOME)
         }
 
         is Screen.LiveTv -> {
@@ -2458,12 +2484,11 @@ private fun AppRoot(
             screensaverVisible.value = true
         }
     }
-    val saverVisible by screensaverVisible.collectAsState()
     if (saverVisible) {
         val slides by produceState<List<ScreensaverSlide>>(initialValue = emptyList()) {
             value = buildScreensaverSlides(repository)
         }
-        Screensaver(slides)
+        Screensaver(slides, saverPreview ?: festiveToday)
     }
 
     handOffWaiting?.let { room ->

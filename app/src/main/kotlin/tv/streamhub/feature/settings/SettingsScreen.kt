@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +48,8 @@ import tv.streamhub.core.player.DisplayModeSwitcher
 import tv.streamhub.core.remote.RemoteControl
 import tv.streamhub.core.security.ConfiguredSources
 import tv.streamhub.feature.common.LocalSources
+import tv.streamhub.feature.festive.FestiveStyle
+import tv.streamhub.core.festive.Festival
 import tv.streamhub.core.settings.HomeLayout
 import tv.streamhub.core.sync.SyncState
 import java.text.SimpleDateFormat
@@ -80,6 +83,8 @@ fun SettingsScreen(
     onAddIptv: () -> Unit = {},
     /** Medienserver nachträglich einrichten. */
     onAddMediaServer: () -> Unit = {},
+    /** Festliche Deko sofort zeigen, auch außerhalb der Festtage. */
+    onPreviewFestival: (Festival, FestiveStyle) -> Unit = { _, _ -> },
 ) {
     val sources = LocalSources.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -186,6 +191,34 @@ fun SettingsScreen(
                     "Bildschirmschoner: nach ${appSettings.screensaverMinutes} Minuten ohne Tastendruck"
                 },
             )
+        }
+        Button(
+            onClick = { viewModel.setFestiveDecor(!appSettings.festiveDecor) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (appSettings.festiveDecor) "Festliche Deko: automatisch" else "Festliche Deko: aus")
+        }
+        Text(
+            text = "Schmückt Startseite und Bildschirmschoner zu Weihnachten, Silvester und Ostern. Vorschau:",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+        Festival.entries.forEach { festival ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(text = festival.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
+                Button(
+                    onClick = { onPreviewFestival(festival, FestiveStyle.HOME) },
+                    colors = StreamHubButtons.secondary(),
+                    shape = StreamHubButtons.shape(),
+                ) { Text(text = "Startseite") }
+                Button(
+                    onClick = { onPreviewFestival(festival, FestiveStyle.SCREENSAVER) },
+                    colors = StreamHubButtons.secondary(),
+                    shape = StreamHubButtons.shape(),
+                ) { Text(text = "Bildschirmschoner") }
+            }
         }
 
         Text(

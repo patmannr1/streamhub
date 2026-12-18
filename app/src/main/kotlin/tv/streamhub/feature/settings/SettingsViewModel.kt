@@ -57,6 +57,10 @@ class SettingsViewModel(
         viewModelScope.launch { appSettingsStore.setScreensaverMinutes(next) }
     }
 
+    fun setFestiveDecor(enabled: Boolean) {
+        viewModelScope.launch { appSettingsStore.setFestiveDecor(enabled) }
+    }
+
     fun setLiveViaDispatcharr(enabled: Boolean) {
         viewModelScope.launch { appSettingsStore.setLiveViaDispatcharr(enabled) }
     }

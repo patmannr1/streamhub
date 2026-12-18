@@ -36,6 +36,10 @@ import tv.streamhub.core.designsystem.MetaChip
 import tv.streamhub.core.designsystem.TvSafeArea
 import tv.streamhub.core.designsystem.rememberClock
 import tv.streamhub.core.designsystem.rememberDetailTint
+import tv.streamhub.core.festive.Festival
+import tv.streamhub.core.festive.FestiveMoment
+import tv.streamhub.feature.festive.FestiveDecor
+import tv.streamhub.feature.festive.FestiveStyle
 import kotlinx.coroutines.delay
 
 /** Eine Seite des Bildschirmschoners - [load] holt Hintergrundbild und Handlung erst, wenn sie dran ist. */
@@ -56,7 +60,7 @@ private const val SLIDE_MS = 12_000L
  * sie, damit sie nichts auslöst). Hält den Bildschirm NICHT wach - das Einschlafen des Geräts bleibt.
  */
 @Composable
-fun Screensaver(slides: List<ScreensaverSlide>) {
+fun Screensaver(slides: List<ScreensaverSlide>, festive: FestiveMoment? = null) {
     val context = LocalContext.current
     var index by remember { mutableStateOf(0) }
     val details = remember { mutableStateOf<Map<Int, ScreensaverDetail?>>(emptyMap()) }
@@ -83,9 +87,11 @@ fun Screensaver(slides: List<ScreensaverSlide>) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (slides.isNotEmpty()) {
             Crossfade(targetState = index % slides.size, animationSpec = tween(1500), label = "screensaver") { i ->
-                Slide(slides[i], details.value[i])
+                // Feuerwerk braucht Nachthimmel: über hellen Bildern gingen Funken und Gruß unter.
+                Slide(slides[i], details.value[i], imageAlpha = if (festive?.festival == Festival.NEW_YEAR) 0.35f else 1f)
             }
         }
+        if (festive != null) FestiveDecor(festive, FestiveStyle.SCREENSAVER)
         Text(
             text = clock,
             style = MaterialTheme.typography.displayMedium,
@@ -102,7 +108,7 @@ fun Screensaver(slides: List<ScreensaverSlide>) {
 }
 
 @Composable
-private fun Slide(slide: ScreensaverSlide, detail: ScreensaverDetail?) {
+private fun Slide(slide: ScreensaverSlide, detail: ScreensaverDetail?, imageAlpha: Float = 1f) {
     // Langsames Heranzoomen über die Standzeit - gibt dem stehenden Bild Ruhe und Bewegung zugleich.
     val zoom = remember { Animatable(1f) }
     LaunchedEffect(Unit) { zoom.animateTo(1.08f, tween((SLIDE_MS + 1500).toInt(), easing = LinearEasing)) }
@@ -114,6 +120,7 @@ private fun Slide(slide: ScreensaverSlide, detail: ScreensaverDetail?) {
                 model = image,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alpha = imageAlpha,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {

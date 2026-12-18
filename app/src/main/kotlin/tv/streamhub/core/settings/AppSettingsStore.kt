@@ -56,6 +56,8 @@ data class AppSettings(
     val screensaverMinutes: Int = 5,
     /** Spielstände in der Sport-Übersicht. Ab Werk aus: das Bild liegt bis zu ~30 s hinter dem Live-Stand. */
     val showScores: Boolean = false,
+    /** Startseite und Bildschirmschoner zu Weihnachten, Silvester und Ostern schmücken (siehe Festival). */
+    val festiveDecor: Boolean = true,
 )
 
 class AppSettingsStore(private val context: Context) {
@@ -74,6 +76,7 @@ class AppSettingsStore(private val context: Context) {
     private val homeLayoutKey = stringPreferencesKey("home_layout")
     private val screensaverMinutesKey = intPreferencesKey("screensaver_minutes")
     private val showScoresKey = booleanPreferencesKey("show_scores")
+    private val festiveDecorKey = booleanPreferencesKey("festive_decor")
 
     val settings: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
         AppSettings(
@@ -91,6 +94,7 @@ class AppSettingsStore(private val context: Context) {
             homeLayout = HomeLayout.parse(prefs[homeLayoutKey]),
             screensaverMinutes = prefs[screensaverMinutesKey] ?: 5,
             showScores = prefs[showScoresKey] ?: false,
+            festiveDecor = prefs[festiveDecorKey] ?: true,
         )
     }
 
@@ -136,6 +140,10 @@ class AppSettingsStore(private val context: Context) {
 
     suspend fun setShowScores(show: Boolean) {
         context.appSettingsDataStore.edit { it[showScoresKey] = show }
+    }
+
+    suspend fun setFestiveDecor(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[festiveDecorKey] = enabled }
     }
 
     suspend fun setScreensaverMinutes(minutes: Int) {

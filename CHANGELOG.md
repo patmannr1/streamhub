@@ -5,6 +5,11 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.18
+
+- Festliche Deko zu Weihnachten, Silvester und Ostern auf Startseite und Bildschirmschoner: Schnee und Lichterkette, Feuerwerk, Blüten und bunte Eier
+- Einstellungen: Deko abschaltbar, jedes Fest lässt sich sofort als Vorschau ansehen
+
 ## 0.9.17
 
 - Filmbeschreibungen erscheinen beim Blättern sofort: die nächsten Filme werden schon vorgeladen, bereits gesehene bleiben im Speicher
