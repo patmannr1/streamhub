@@ -29,8 +29,8 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 42
-        versionName = "0.9.18"
+        versionCode = 43
+        versionName = "0.9.19"
 
         // Nur die beiden Prozessorarten der eigenen Geräte: Shield (arm64-v8a) und Fire TV Stick 4K
         // (Fire OS 6 läuft 32-bittig, armeabi-v7a). Die x86-Kopien der FFmpeg-Bibliothek wären

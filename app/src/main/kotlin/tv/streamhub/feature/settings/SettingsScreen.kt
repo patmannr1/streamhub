@@ -38,6 +38,10 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import tv.streamhub.BuildConfig
+import tv.streamhub.core.apps.InstalledApp
+import tv.streamhub.core.apps.StreamingApp
+import tv.streamhub.core.apps.StreamingAppChoice
+import tv.streamhub.core.apps.StreamingApps
 import tv.streamhub.core.designsystem.StreamHubButtons
 import tv.streamhub.core.designsystem.StreamHubTextField
 import tv.streamhub.core.designsystem.tvSafePadding
@@ -51,6 +55,7 @@ import tv.streamhub.feature.common.LocalSources
 import tv.streamhub.feature.festive.FestiveStyle
 import tv.streamhub.core.festive.Festival
 import tv.streamhub.core.settings.HomeLayout
+import tv.streamhub.core.settings.HomeRowKind
 import tv.streamhub.core.sync.SyncState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -85,6 +90,8 @@ fun SettingsScreen(
     onAddMediaServer: () -> Unit = {},
     /** Festliche Deko sofort zeigen, auch außerhalb der Festtage. */
     onPreviewFestival: (Festival, FestiveStyle) -> Unit = { _, _ -> },
+    /** Apps dieses Geräts für die Streaming-Leiste; null = noch nicht gelesen. */
+    installedApps: List<InstalledApp>? = null,
 ) {
     val sources = LocalSources.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -268,6 +275,14 @@ fun SettingsScreen(
             colors = StreamHubButtons.secondary(),
             shape = StreamHubButtons.shape(),
         ) { Text(text = if (layout == HomeLayout.DEFAULT) "Startseite: Standard" else "Startseite zurücksetzen") }
+
+        StreamingAppsSection(
+            installed = installedApps.orEmpty(),
+            choice = appSettings.streamingApps,
+            rowShown = HomeRowKind.STREAMING_APPS in layout.visible,
+            onToggleRow = { viewModel.setHomeLayout(layout.toggle(HomeRowKind.STREAMING_APPS)) },
+            onSetShown = viewModel::setStreamingAppShown,
+        )
 
         if (sources.iptv) {
         Text(
@@ -507,6 +522,73 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 18.dp),
         )
+    }
+}
+
+/** Streaming-Leiste der Startseite: ganz an/aus und jede App einzeln. */
+@Composable
+private fun StreamingAppsSection(
+    installed: List<InstalledApp>,
+    choice: StreamingAppChoice,
+    rowShown: Boolean,
+    onToggleRow: () -> Unit,
+    onSetShown: (packageName: String, shown: Boolean) -> Unit,
+) {
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val apps = remember(installed) { StreamingApps.arrange(installed) }
+    // Oben: bekannte Anbieter und was beim Öffnen der Seite schon dazugeschaltet war. Nicht
+    // nachführen - sonst verschwände eine eben abgeschaltete App samt Fokus aus der Liste.
+    val (main, others) = remember(apps) { apps.partition { it.known || choice.isShown(it) } }
+
+    Text(
+        text = "Streaming-Apps",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+    Text(
+        text = "Leiste unter dem großen Bild der Startseite, mit den Streaming-Apps dieses Geräts. Neu installierte Anbieter " +
+            "erscheinen von selbst. OK blendet eine App ein oder aus.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.widthIn(max = 760.dp),
+    )
+    Button(onClick = onToggleRow, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+        Text(text = if (rowShown) "Streaming-Leiste: an" else "Streaming-Leiste: aus")
+    }
+    if (main.isEmpty()) {
+        Text(
+            text = "Auf diesem Gerät wurde keine bekannte Streaming-App gefunden.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    AppToggles(main, choice, onSetShown)
+    if (others.isNotEmpty()) {
+        Button(onClick = { showAll = !showAll }, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+            Text(text = if (showAll) "Andere Apps verbergen" else "Andere App hinzufügen (${others.size})")
+        }
+        if (showAll) AppToggles(others, choice, onSetShown)
+    }
+}
+
+/** Apps zum An- und Abwählen, drei nebeneinander. */
+@Composable
+private fun AppToggles(apps: List<StreamingApp>, choice: StreamingAppChoice, onSetShown: (String, Boolean) -> Unit) {
+    apps.chunked(3).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { app ->
+                val shown = choice.isShown(app)
+                Button(
+                    onClick = { onSetShown(app.packageName, !shown) },
+                    colors = StreamHubButtons.secondary(),
+                    shape = StreamHubButtons.shape(),
+                    modifier = Modifier.width(270.dp),
+                ) {
+                    Text(text = (if (shown) "✓  " else "–  ") + app.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
     }
 }
 

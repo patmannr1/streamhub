@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -40,6 +41,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import tv.streamhub.R
+import tv.streamhub.core.apps.InstalledApps
 import tv.streamhub.core.database.LiveChannelEntity
 import tv.streamhub.core.database.MediaFavoriteEntity
 import tv.streamhub.core.database.ReminderDao
@@ -205,7 +207,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as StreamHubApplication).remoteControl.setForeground(true)
+        val app = application as StreamHubApplication
+        app.remoteControl.setForeground(true)
+        // Inzwischen installiert oder entfernt? Dann stimmt die Streaming-Leiste gleich wieder.
+        app.installedApps.refresh()
     }
 
     /**
@@ -263,6 +268,7 @@ class MainActivity : ComponentActivity() {
                             epgImporter = app.epgImporter,
                             remoteControl = app.remoteControl,
                             seriesUpdates = app.seriesUpdates,
+                            installedApps = app.installedApps,
                             watchMarks = app.watchMarks,
                             displayModes = displayModes,
                             lastInput = lastInput,
@@ -369,6 +375,7 @@ private fun AppRoot(
     epgImporter: EpgImporter,
     remoteControl: RemoteControl,
     seriesUpdates: SeriesUpdates,
+    installedApps: InstalledApps,
     watchMarks: WatchMarks,
     displayModes: DisplayModeSwitcher,
     lastInput: StateFlow<Long>,
@@ -442,6 +449,7 @@ private fun AppRoot(
     val context = LocalContext.current
     val frameRates = remember { FrameRateMemory(context) }
     val newEpisodeCounts by seriesUpdates.newCounts.collectAsState()
+    val deviceApps by installedApps.apps.collectAsState()
     val firstNewEpisodes by seriesUpdates.firstNew.collectAsState()
     // Anbieter-Konto für den Abo-Hinweis auf der Startseite.
     var accountInfo by remember { mutableStateOf(repository.accountInfo) }
@@ -1766,6 +1774,7 @@ private fun AppRoot(
                 onAddIptv = { screen = Screen.AddIptv },
                 // Die Emby-Anmeldung steckt schon in "Meine Medien" (erscheint ohne Server dort).
                 onAddMediaServer = { screen = Screen.MyMedia },
+                installedApps = deviceApps,
                 onPreviewFestival = { festival, style ->
                     val preview = FestiveMoment.preview(festival)
                     if (style == FestiveStyle.HOME) {
@@ -1837,6 +1846,15 @@ private fun AppRoot(
                 firstNewEpisodes = firstNewEpisodes,
                 onPlayNewEpisode = ::playNewEpisode,
                 onDismissNewEpisodes = seriesUpdates::dismiss,
+                installedApps = deviceApps,
+                appArt = installedApps,
+                onOpenApp = { app ->
+                    if (!installedApps.open(app.app)) {
+                        Toast.makeText(context, "${app.name} lässt sich nicht öffnen", Toast.LENGTH_SHORT).show()
+                        installedApps.refresh()
+                    }
+                },
+                onHideApp = { app -> coroutineScope.launch { appSettingsStore.setStreamingAppShown(app.packageName, false) } },
                 aboNotice = accountInfo?.expiresAt?.let(::aboNotice),
                 watchProgress = watchProgress,
                 seriesWatch = seriesWatch,

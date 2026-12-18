@@ -5,6 +5,11 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.19
+
+- Startseite: Leiste mit deinen Streaming-Apps direkt unter dem großen Bild – Netflix, Prime Video, Disney+, Paramount+ und viele mehr, je nachdem, was auf dem Gerät installiert ist
+- Langes OK blendet eine App aus. Unter Einstellungen → Streaming-Apps lässt sich jede App einzeln ein- und ausblenden, auch Apps, die StreamHub nicht kennt, oder die ganze Leiste abschalten
+
 ## 0.9.18
 
 - Festliche Deko zu Weihnachten, Silvester und Ostern auf Startseite und Bildschirmschoner: Schnee und Lichterkette, Feuerwerk, Blüten und bunte Eier

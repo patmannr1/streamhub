@@ -2,6 +2,7 @@ package tv.streamhub.core.settings
 
 /** Zeilen der Startseite, die sich in den Einstellungen ein-/ausblenden und umsortieren lassen. */
 enum class HomeRowKind(val label: String) {
+    STREAMING_APPS("Streaming-Apps"),
     CONTINUE_WATCHING("Weiterschauen"),
     NEW_EPISODES("Neue Folgen"),
     FAVORITES("Favoriten"),
@@ -44,10 +45,15 @@ data class HomeLayout(val rows: List<Pair<HomeRowKind, Boolean>>) {
                 HomeRowKind.entries.firstOrNull { it.name == token.removePrefix("-") }?.let { it to !hidden }
             }.distinctBy { it.first }
             // Neue Zeilen aus späteren Versionen: hinter ihre Vorgängerin in der Grundreihenfolge
-            // ("Neue Folgen" direkt unter "Weiterschauen"), sonst ans Ende - sichtbar.
+            // ("Neue Folgen" direkt unter "Weiterschauen"), sonst ans Ende - sichtbar. Die allererste
+            // (Streaming-Apps) hat keine Vorgängerin und gehört nach oben.
             val rows = parsed.toMutableList()
             HomeRowKind.entries.forEachIndexed { index, kind ->
                 if (rows.any { it.first == kind }) return@forEachIndexed
+                if (index == 0) {
+                    rows.add(0, kind to true)
+                    return@forEachIndexed
+                }
                 val before = HomeRowKind.entries.getOrNull(index - 1)
                 val at = rows.indexOfFirst { it.first == before }
                 if (at >= 0) rows.add(at + 1, kind to true) else rows.add(kind to true)

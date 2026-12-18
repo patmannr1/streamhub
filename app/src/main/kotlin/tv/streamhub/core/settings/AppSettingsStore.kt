@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import tv.streamhub.core.apps.StreamingAppChoice
 import tv.streamhub.core.player.AudioOutputMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -58,6 +59,8 @@ data class AppSettings(
     val showScores: Boolean = false,
     /** Startseite und Bildschirmschoner zu Weihnachten, Silvester und Ostern schmücken (siehe Festival). */
     val festiveDecor: Boolean = true,
+    /** Welche Apps in der Streaming-Leiste stehen; die ganze Leiste ist eine Zeile in [homeLayout]. */
+    val streamingApps: StreamingAppChoice = StreamingAppChoice(),
 )
 
 class AppSettingsStore(private val context: Context) {
@@ -77,6 +80,7 @@ class AppSettingsStore(private val context: Context) {
     private val screensaverMinutesKey = intPreferencesKey("screensaver_minutes")
     private val showScoresKey = booleanPreferencesKey("show_scores")
     private val festiveDecorKey = booleanPreferencesKey("festive_decor")
+    private val streamingAppsKey = stringPreferencesKey("streaming_apps")
 
     val settings: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
         AppSettings(
@@ -95,6 +99,7 @@ class AppSettingsStore(private val context: Context) {
             screensaverMinutes = prefs[screensaverMinutesKey] ?: 5,
             showScores = prefs[showScoresKey] ?: false,
             festiveDecor = prefs[festiveDecorKey] ?: true,
+            streamingApps = StreamingAppChoice.parse(prefs[streamingAppsKey]),
         )
     }
 
@@ -144,6 +149,12 @@ class AppSettingsStore(private val context: Context) {
 
     suspend fun setFestiveDecor(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[festiveDecorKey] = enabled }
+    }
+
+    suspend fun setStreamingAppShown(packageName: String, shown: Boolean) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[streamingAppsKey] = StreamingAppChoice.parse(prefs[streamingAppsKey]).with(packageName, shown).serialize()
+        }
     }
 
     suspend fun setScreensaverMinutes(minutes: Int) {

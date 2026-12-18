@@ -10,8 +10,20 @@
       Seit Android 11 sieht eine App fremde Pakete nur, wenn sie sie namentlich eintraegt - ohne
       das waere SmartTube fuer StreamHub "nicht installiert", obwohl es da ist. Inhalt muss zu
       SmartTubeLauncher.CANDIDATES passen.
+
+      Die beiden intent-Eintraege gehoeren zur Streaming-Leiste der Startseite (core/apps): sie
+      zeigen alle Apps, die auch auf dem Startbildschirm des Geraets stehen. Das reicht und braucht
+      keine QUERY_ALL_PACKAGES-Berechtigung.
     -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <package android:name="org.smarttube.beta" />
         <package android:name="com.teamsmart.videomanager.tv" />
         <package android:name="com.liskovsoft.smarttubetv.beta" />

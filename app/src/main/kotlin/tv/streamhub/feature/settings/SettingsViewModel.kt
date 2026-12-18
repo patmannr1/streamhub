@@ -61,6 +61,10 @@ class SettingsViewModel(
         viewModelScope.launch { appSettingsStore.setFestiveDecor(enabled) }
     }
 
+    fun setStreamingAppShown(packageName: String, shown: Boolean) {
+        viewModelScope.launch { appSettingsStore.setStreamingAppShown(packageName, shown) }
+    }
+
     fun setLiveViaDispatcharr(enabled: Boolean) {
         viewModelScope.launch { appSettingsStore.setLiveViaDispatcharr(enabled) }
     }

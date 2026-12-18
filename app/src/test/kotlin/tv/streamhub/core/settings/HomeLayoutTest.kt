@@ -12,6 +12,8 @@ class HomeLayoutTest {
         val layout = HomeLayout.parse(stored)
         assertEquals(
             listOf(
+                // Streaming-Apps (seit 0.9.19) gehört direkt unter das große Bild.
+                HomeRowKind.STREAMING_APPS,
                 HomeRowKind.FAVORITES, HomeRowKind.CONTINUE_WATCHING, HomeRowKind.NEW_EPISODES, HomeRowKind.MEDIA_FAVORITES,
                 HomeRowKind.NOW_ON_TV, HomeRowKind.NEW_MOVIES, HomeRowKind.NEW_SERIES, HomeRowKind.EMBY_LATEST,
                 HomeRowKind.RECENTLY_WATCHED, HomeRowKind.QUICK_LINKS,
@@ -20,6 +22,14 @@ class HomeLayoutTest {
         )
         assertEquals(true, layout.rows.first { it.first == HomeRowKind.NEW_EPISODES }.second)
         assertEquals(false, layout.rows.first { it.first == HomeRowKind.MEDIA_FAVORITES }.second)
+    }
+
+    @Test
+    fun movedOrHiddenStreamingRowStaysWhereItWasPut() {
+        val stored = HomeLayout.DEFAULT.move(HomeRowKind.STREAMING_APPS, 1).toggle(HomeRowKind.STREAMING_APPS)
+        val parsed = HomeLayout.parse(stored.serialize())
+        assertEquals(stored, parsed)
+        assertEquals(HomeRowKind.STREAMING_APPS to false, parsed.rows[1])
     }
 
     @Test

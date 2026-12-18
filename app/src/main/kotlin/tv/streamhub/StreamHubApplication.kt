@@ -5,6 +5,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
 import okhttp3.OkHttpClient
+import tv.streamhub.core.apps.InstalledApps
 import tv.streamhub.core.sport.SportRepository
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
@@ -113,6 +114,9 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
     lateinit var watchMarks: WatchMarks
         private set
 
+    lateinit var installedApps: InstalledApps
+        private set
+
     /**
      * Lebt so lange wie der Prozess: Der Abgleich beim Verlassen der App darf nicht mit der
      * Activity sterben, sonst ist genau der letzte Wiedergabestand der, der nicht ankommt.
@@ -138,6 +142,7 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
             apiFactory = { baseUrl -> NetworkModule.createXtreamApi(baseUrl) },
         )
         seriesUpdates = SeriesUpdates(this, xtreamRepository)
+        installedApps = InstalledApps(this, applicationScope)
         embyRepository = EmbyRepository(
             apiFactory = { baseUrl, jellyfin, clientAuth -> NetworkModule.createEmbyApi(baseUrl, jellyfin, clientAuth) },
         )

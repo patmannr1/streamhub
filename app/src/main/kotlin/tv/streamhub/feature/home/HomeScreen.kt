@@ -2,6 +2,7 @@ package tv.streamhub.feature.home
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.BringIntoViewSpec
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -46,7 +49,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.tv.material3.Button
@@ -59,6 +65,10 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import tv.streamhub.R
+import tv.streamhub.core.apps.AppArtSource
+import tv.streamhub.core.apps.InstalledApp
+import tv.streamhub.core.apps.StreamingApp
+import tv.streamhub.core.apps.StreamingApps
 import tv.streamhub.core.database.LiveChannelEntity
 import tv.streamhub.core.database.MediaFavoriteEntity
 import tv.streamhub.core.database.SeriesEntity
@@ -108,6 +118,13 @@ import kotlin.math.abs
 // müssen in 540 dp passen - sonst scrollt die LazyColumn beim Kaltstart und der Hero ist halb weg.
 private const val HERO_HEIGHT_DP = 240
 
+// Steht die Streaming-Leiste zwischen Hero und erster Zeile, gibt der Hero ihre Höhe ab - sonst
+// passte die erste Zeile beim Start nicht mehr ins Bild.
+private val APP_TILE_WIDTH = 96.dp
+private val APP_TILE_HEIGHT = 54.dp
+private val APP_ROW_PADDING = PaddingValues(start = TvSafeArea.horizontal, end = TvSafeArea.horizontal, top = 8.dp, bottom = 2.dp)
+private const val APP_ROW_HEIGHT_DP = 64
+
 /**
  * "Nur so weit scrollen wie nötig" - aber mit Rändern: unten bleibt der Overscan-Sicherheitsrand
  * frei (der Foundation-Standard klebt die fokussierte Zeile an die Bildkante, auf dem Fernseher
@@ -150,7 +167,7 @@ private val POSTER_TILE_WIDTH = 124.dp
 /** Was auf einem anderen Gerät läuft - [inRoom] = "im Wohnzimmer". */
 class ElsewhereOffer(val inRoom: String, val title: String, val subtitle: String?, val imageUrl: String?)
 
-private enum class HomeRow { Elsewhere, ContinueWatching, NewEpisodes, Favorites, MediaFavorites, NowOnTv, NewMovies, NewSeries, EmbyLatest, RecentlyWatched, QuickLinks }
+private enum class HomeRow { Elsewhere, StreamingApps, ContinueWatching, NewEpisodes, Favorites, MediaFavorites, NowOnTv, NewMovies, NewSeries, EmbyLatest, RecentlyWatched, QuickLinks }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -186,6 +203,11 @@ fun HomeScreen(
     onToggleChannelFavorite: (streamId: Int) -> Unit,
     onOpenMediaFavorite: (MediaFavoriteEntity) -> Unit,
     onToggleMediaFavorite: (MediaFavoriteEntity) -> Unit,
+    /** Streaming-Leiste: die Apps dieses Geräts; null = noch nicht gelesen. */
+    installedApps: List<InstalledApp>?,
+    appArt: AppArtSource,
+    onOpenApp: (StreamingApp) -> Unit,
+    onHideApp: (StreamingApp) -> Unit,
 ) {
     val continueWatching by viewModel.continueWatching.collectAsState()
     val recentlyWatched by viewModel.recentlyWatched.collectAsState()
@@ -222,13 +244,20 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) { viewModel.refreshNowPlaying() }
 
-    val layout = LocalAppSettings.current.homeLayout
+    val appSettings = LocalAppSettings.current
+    val layout = appSettings.homeLayout
+    val streamingApps = remember(installedApps, appSettings.streamingApps) {
+        installedApps?.let { StreamingApps.shown(it, appSettings.streamingApps) }
+    }
     // Die erste Zeile, die es gerade gibt - in der eingestellten Reihenfolge.
     val firstRow = if (elsewhere != null) {
         HomeRow.Elsewhere
     } else {
         layout.visible.firstNotNullOfOrNull { kind ->
             when (kind) {
+                // Zählt nicht als erste Zeile: OK gleich nach dem Start soll weiterschauen und
+                // nicht Netflix öffnen. Die Leiste liegt einen Druck nach oben entfernt.
+                HomeRowKind.STREAMING_APPS -> null
                 HomeRowKind.CONTINUE_WATCHING -> HomeRow.ContinueWatching.takeIf { continueWatching.isNotEmpty() }
                 HomeRowKind.NEW_EPISODES -> HomeRow.NewEpisodes.takeIf { newEpisodeSeries.isNotEmpty() }
                 HomeRowKind.FAVORITES -> HomeRow.Favorites.takeIf { favoriteChannels.isNotEmpty() }
@@ -240,8 +269,11 @@ fun HomeScreen(
                 HomeRowKind.RECENTLY_WATCHED -> HomeRow.RecentlyWatched.takeIf { recentlyWatched.isNotEmpty() }
                 HomeRowKind.QUICK_LINKS -> HomeRow.QuickLinks
             }
-        } ?: HomeRow.QuickLinks
+        } ?: if (streamingApps.isNullOrEmpty()) HomeRow.QuickLinks else HomeRow.StreamingApps
     }
+    // Die Leiste steht direkt unter dem Hero (so ab Werk). Solange die Apps noch gelesen werden,
+    // bleibt ihr Platz frei - sonst rutschte alles darunter kurz nach dem Start.
+    val appsBelowHero = layout.visible.firstOrNull() == HomeRowKind.STREAMING_APPS && streamingApps?.isEmpty() != true
     val firstTileFocus = remember { FocusRequester() }
     val currentFirstRow by rememberUpdatedState(firstRow)
     val historyLoaded by viewModel.historyLoaded.collectAsState()
@@ -305,13 +337,17 @@ fun HomeScreen(
     fun trackRowFocus(row: HomeRow): Modifier = Modifier.onFocusChanged { state ->
         if (state.hasFocus) focusedRow = row else if (focusedRow == row) focusedRow = null
     }
+    val currentAppsBelowHero by rememberUpdatedState(appsBelowHero && elsewhere == null)
     val columnBringIntoViewSpec = remember(density, listState) {
         with(density) {
             SafeAreaBringIntoViewSpec(
                 topInset = 44.dp.toPx(),
                 bottomInset = (TvSafeArea.vertical + 12.dp).toPx(),
                 listState = listState,
-                pinToTop = { heroFocused || (focusedRow != null && focusedRow == currentFirstRow) },
+                pinToTop = {
+                    heroFocused || (focusedRow != null && focusedRow == currentFirstRow) ||
+                        (focusedRow == HomeRow.StreamingApps && currentAppsBelowHero)
+                },
             )
         }
     }
@@ -339,6 +375,7 @@ fun HomeScreen(
                     entry = heroEntry,
                     nowPlaying = heroEntry?.liveStreamId()?.let { channelNowPlaying[it] },
                     onPlay = { heroEntry?.let(onPlayEntry) },
+                    compact = appsBelowHero,
                     modifier = Modifier.onFocusChanged { heroFocused = it.hasFocus },
                 )
             }
@@ -377,6 +414,32 @@ fun HomeScreen(
             // Reihenfolge und Sichtbarkeit aus den Einstellungen (Einstellungen → Startseite).
             for (row in layout.visible) {
                 when (row) {
+                    HomeRowKind.STREAMING_APPS -> {
+                    if (streamingApps == null) {
+                        if (appsBelowHero) item(key = "streaming-apps") { Spacer(modifier = Modifier.height(APP_ROW_HEIGHT_DP.dp)) }
+                    } else if (streamingApps.isNotEmpty()) {
+                        // Ohne Überschrift: die Banner sprechen für sich, und die Höhe ist knapp.
+                        item(key = "streaming-apps") {
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides tvBringIntoViewSpec) {
+                                LazyRow(
+                                    modifier = trackRowFocus(HomeRow.StreamingApps),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = APP_ROW_PADDING,
+                                ) {
+                                    itemsIndexed(streamingApps, key = { _, app -> app.packageName }) { index, app ->
+                                        StreamingAppTile(
+                                            app = app,
+                                            appArt = appArt,
+                                            onClick = { onOpenApp(app) },
+                                            onLongClick = { menu = HomeMenu.App(app) },
+                                            modifier = firstTileModifier(HomeRow.StreamingApps, index),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
                     HomeRowKind.CONTINUE_WATCHING -> {
                     if (continueWatching.isNotEmpty()) {
                         homeRow(title = "Weiterschauen", rowSpec = tvBringIntoViewSpec, rowModifier = trackRowFocus(HomeRow.ContinueWatching)) {
@@ -668,6 +731,13 @@ fun HomeScreen(
                         onDismissNewEpisodes(request.seriesId)
                     },
                 )
+                is HomeMenu.App -> listOf(
+                    MenuAction("Öffnen", R.drawable.ic_play) { onOpenApp(request.app) },
+                    MenuAction("Ausblenden", R.drawable.ic_close) {
+                        refocusRow = HomeRow.StreamingApps
+                        onHideApp(request.app)
+                    },
+                )
                 is HomeMenu.Favorite -> listOf(
                     MenuAction("Ansehen", R.drawable.ic_play) { onPlayChannel(request.channel) },
                     favoriteAction(isFavorite = true) {
@@ -716,10 +786,12 @@ private fun LazyListScope.homeRow(
     }
 }
 
+/** [compact] = darunter steht die Streaming-Leiste: niedriger, Knopf und Text nebeneinander. */
 @Composable
-private fun HomeHero(entry: WatchHistoryEntity?, nowPlaying: NowPlayingInfo?, onPlay: () -> Unit, modifier: Modifier = Modifier) {
+private fun HomeHero(entry: WatchHistoryEntity?, nowPlaying: NowPlayingInfo?, onPlay: () -> Unit, compact: Boolean, modifier: Modifier = Modifier) {
+    val height = (if (compact) HERO_HEIGHT_DP - APP_ROW_HEIGHT_DP else HERO_HEIGHT_DP).dp
     val background = MaterialTheme.colorScheme.background
-    Box(modifier = modifier.fillMaxWidth().height(HERO_HEIGHT_DP.dp)) {
+    Box(modifier = modifier.fillMaxWidth().height(height)) {
         // Crossfade auf das Bildpaar, nicht auf den Eintrag: der ändert sich bei jedem Fortschritts-
         // Schreibvorgang, die Bilder nicht - so blendet nur ein echter Bildwechsel.
         Crossfade(
@@ -780,6 +852,19 @@ private fun HomeHero(entry: WatchHistoryEntity?, nowPlaying: NowPlayingInfo?, on
                 .background(Brush.verticalGradient(listOf(background, Color.Transparent))),
         )
 
+        if (entry != null && compact) {
+            CompactHeroText(
+                entry = entry,
+                nowPlaying = nowPlaying,
+                onPlay = onPlay,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 64.dp, end = TvSafeArea.horizontal, bottom = 10.dp)
+                    .widthIn(max = 720.dp),
+            )
+            return@Box
+        }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -794,7 +879,7 @@ private fun HomeHero(entry: WatchHistoryEntity?, nowPlaying: NowPlayingInfo?, on
                 )
                 Text(
                     text = "StreamHub",
-                    style = MaterialTheme.typography.displayMedium,
+                    style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(top = 4.dp),
                 )
@@ -807,15 +892,8 @@ private fun HomeHero(entry: WatchHistoryEntity?, nowPlaying: NowPlayingInfo?, on
                 return@Column
             }
 
-            val isLive = entry.sourceType == "LIVE_CHANNEL"
-            val isResumable = entry.durationMs > 0 && entry.positionMs > 0
             Text(
-                text = when {
-                    isLive -> "LIVE"
-                    entry.isNextUp() -> "NÄCHSTE FOLGE"
-                    isResumable -> "WEITERSCHAUEN"
-                    else -> "ZULETZT GESEHEN"
-                },
+                text = heroKicker(entry),
                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.12.em),
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -839,43 +917,155 @@ private fun HomeHero(entry: WatchHistoryEntity?, nowPlaying: NowPlayingInfo?, on
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
-                Button(
-                    onClick = onPlay,
-                    colors = StreamHubButtons.primary(),
-                    shape = StreamHubButtons.shape(),
-                    glow = StreamHubButtons.glow(),
-                ) {
-                    Icon(painter = painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+                HeroPlayButton(entry, onPlay)
+                HeroProgress(entry, nowPlaying, barWidth = 160.dp)
+            }
+        }
+    }
+}
+
+/**
+ * Hero-Text über der Streaming-Leiste: zwei Zeilen neben dem Knopf statt vier untereinander. Steht
+ * darunter zuerst eine Zeile mit hohen Plakaten, bleiben vom Hero nur rund 100 dp sichtbar - der
+ * Titel muss auch dann noch zu lesen sein.
+ */
+@Composable
+private fun CompactHeroText(entry: WatchHistoryEntity, nowPlaying: NowPlayingInfo?, onPlay: () -> Unit, modifier: Modifier = Modifier) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+        HeroPlayButton(entry, onPlay)
+        Column(modifier = Modifier.padding(start = 20.dp)) {
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // "WEITERSCHAUEN" steht schon auf dem Knopf.
+                if (!entry.isResumable()) {
                     Text(
-                        text = when {
-                            isResumable -> "Weiterschauen"
-                            entry.isNextUp() -> "Abspielen"
-                            else -> "Ansehen"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
+                        text = heroKicker(entry),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.12.em),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(end = 10.dp),
                     )
                 }
-                val progress = when {
-                    isResumable -> entry.progressFraction()
-                    isLive && nowPlaying != null -> nowPlaying.progressFraction()
-                    else -> null
+                val subtitle = entry.subtitle ?: nowPlaying?.title
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 }
-                if (progress != null) {
-                    ProgressBar(fraction = progress, modifier = Modifier.padding(start = 16.dp).width(160.dp), height = 4.dp)
-                    // Filme/Folgen: "Noch 45 Min · bis 22:14"; Live nur die Restzeit der Sendung.
-                    val label = remainingLabel(entry)?.let { remaining ->
-                        listOfNotNull(remaining, endsAtLabel(entry.durationMs - entry.positionMs, prefix = "bis")).joinToString(" · ")
-                    } ?: nowPlaying?.let { remainingLabel(it) }
-                    if (label != null) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 10.dp),
-                        )
-                    }
-                }
+                HeroProgress(entry, nowPlaying, barWidth = 110.dp)
+            }
+        }
+    }
+}
+
+private fun WatchHistoryEntity.isResumable(): Boolean = durationMs > 0 && positionMs > 0
+
+private fun heroKicker(entry: WatchHistoryEntity): String = when {
+    entry.sourceType == "LIVE_CHANNEL" -> "LIVE"
+    entry.isNextUp() -> "NÄCHSTE FOLGE"
+    entry.isResumable() -> "WEITERSCHAUEN"
+    else -> "ZULETZT GESEHEN"
+}
+
+@Composable
+private fun HeroPlayButton(entry: WatchHistoryEntity, onPlay: () -> Unit) {
+    Button(
+        onClick = onPlay,
+        colors = StreamHubButtons.primary(),
+        shape = StreamHubButtons.shape(),
+        glow = StreamHubButtons.glow(),
+    ) {
+        Icon(painter = painterResource(R.drawable.ic_play), contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = when {
+                entry.isResumable() -> "Weiterschauen"
+                entry.isNextUp() -> "Abspielen"
+                else -> "Ansehen"
+            },
+            style = MaterialTheme.typography.labelLarge,
+        )
+    }
+}
+
+/** Fortschrittsbalken und Restzeit; ohne Fortschritt nichts. */
+@Composable
+private fun RowScope.HeroProgress(entry: WatchHistoryEntity, nowPlaying: NowPlayingInfo?, barWidth: Dp) {
+    val progress = when {
+        entry.isResumable() -> entry.progressFraction()
+        entry.sourceType == "LIVE_CHANNEL" && nowPlaying != null -> nowPlaying.progressFraction()
+        else -> null
+    } ?: return
+    ProgressBar(fraction = progress, modifier = Modifier.padding(start = 16.dp).width(barWidth), height = 4.dp)
+    // Filme/Folgen: "Noch 45 Min · bis 22:14"; Live nur die Restzeit der Sendung.
+    val label = remainingLabel(entry)?.let { remaining ->
+        listOfNotNull(remaining, endsAtLabel(entry.durationMs - entry.positionMs, prefix = "bis")).joinToString(" · ")
+    } ?: nowPlaying?.let { remainingLabel(it) }
+    if (label != null) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.padding(start = 10.dp),
+        )
+    }
+}
+
+/** App in der Streaming-Leiste: ihr eigenes Fernseher-Banner, sonst Symbol und Name. */
+@Composable
+private fun StreamingAppTile(
+    app: StreamingApp,
+    appArt: AppArtSource,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val art by produceState(initialValue = appArt.cached(app.app), app.app) { value = appArt.load(app.app) }
+    Card(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier.width(APP_TILE_WIDTH).height(APP_TILE_HEIGHT).semantics { contentDescription = app.name },
+        shape = CardDefaults.shape(shape = StreamHubShapes.field),
+        colors = CardDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            focusedContentColor = MaterialTheme.colorScheme.onSurface,
+            pressedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+            pressedContentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        scale = StreamHubFocus.cardScale(),
+        border = StreamHubFocus.cardBorder(StreamHubShapes.field),
+    ) {
+        val loaded = art ?: return@Card
+        val image = loaded.image
+        if (image != null && loaded.isBanner) {
+            Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+            ) {
+                if (image != null) Image(bitmap = image, contentDescription = null, modifier = Modifier.size(28.dp))
+                Text(
+                    text = app.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -1014,6 +1204,7 @@ private val MARKABLE_ENTRY_TYPES = setOf("VOD", "SERIES_EPISODE", "EMBY_VIDEO")
 /** Was das Kontextmenü auf der Startseite gerade zeigt. */
 private sealed class HomeMenu(val title: String, val subtitle: String?) {
     class Entry(val entry: WatchHistoryEntity, val row: HomeRow, val playLabel: String) : HomeMenu(entry.title, entry.subtitle)
+    class App(val app: StreamingApp) : HomeMenu(app.name, "Wieder einblenden: Einstellungen → Streaming-Apps")
     class Favorite(val channel: LiveChannelEntity) : HomeMenu(channel.name, "Favorit")
     class NewEpisodes(val favorite: MediaFavoriteEntity, val seriesId: Int) : HomeMenu(favorite.title, "Neue Folgen")
     class Media(
