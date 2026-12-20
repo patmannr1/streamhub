@@ -69,6 +69,10 @@ class SettingsViewModel(
         viewModelScope.launch { appSettingsStore.setStreamingAppShown(packageName, shown) }
     }
 
+    fun resetStreamingAppOrder() {
+        viewModelScope.launch { appSettingsStore.setStreamingAppOrder(emptyList()) }
+    }
+
     fun setLiveViaDispatcharr(enabled: Boolean) {
         viewModelScope.launch { appSettingsStore.setLiveViaDispatcharr(enabled) }
     }

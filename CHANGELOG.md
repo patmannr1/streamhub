@@ -5,6 +5,11 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.21
+
+- Streaming-Leiste: Apps lassen sich verschieben. Auf der Startseite langes OK auf eine App, "Verschieben" wählen, mit links und rechts an den neuen Platz, OK fertig. In den Einstellungen lässt sich die Reihenfolge zurücksetzen
+- Menü oben: "YouTube" ist raus, SmartTube steht ja in der Streaming-Leiste
+
 ## 0.9.20
 
 - Einrichten mit dem Handy: QR-Code am Fernseher scannen und die Zugangsdaten bequem am Handy eintippen. Geht beim ersten Start und später in den Einstellungen, das Handy muss im selben WLAN sein

@@ -1918,6 +1918,7 @@ private fun AppRoot(
                     }
                 },
                 onHideApp = { app -> coroutineScope.launch { appSettingsStore.setStreamingAppShown(app.packageName, false) } },
+                onArrangeApps = { order -> coroutineScope.launch { appSettingsStore.setStreamingAppOrder(order) } },
                 aboNotice = accountInfo?.expiresAt?.let(::aboNotice),
                 watchProgress = watchProgress,
                 seriesWatch = seriesWatch,

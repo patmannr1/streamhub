@@ -1,5 +1,6 @@
 package tv.streamhub.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -27,8 +28,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,11 +44,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -65,6 +75,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import tv.streamhub.R
+import tv.streamhub.core.apps.AppArt
 import tv.streamhub.core.apps.AppArtSource
 import tv.streamhub.core.apps.InstalledApp
 import tv.streamhub.core.apps.StreamingApp
@@ -208,6 +219,8 @@ fun HomeScreen(
     appArt: AppArtSource,
     onOpenApp: (StreamingApp) -> Unit,
     onHideApp: (StreamingApp) -> Unit,
+    /** Streaming-Leiste umsortiert: Paketnamen in der neuen Reihenfolge. */
+    onArrangeApps: (List<String>) -> Unit,
 ) {
     val continueWatching by viewModel.continueWatching.collectAsState()
     val recentlyWatched by viewModel.recentlyWatched.collectAsState()
@@ -246,8 +259,39 @@ fun HomeScreen(
 
     val appSettings = LocalAppSettings.current
     val layout = appSettings.homeLayout
-    val streamingApps = remember(installedApps, appSettings.streamingApps) {
-        installedApps?.let { StreamingApps.shown(it, appSettings.streamingApps) }
+    // App, die gerade verschoben wird (Paketname). Die neue Reihenfolge gilt sofort hier und wird
+    // erst am Ende gespeichert; bis die Einstellung zurückkommt, bleibt sie stehen - sonst spränge
+    // die Leiste kurz auf den alten Stand.
+    var movingApp by remember { mutableStateOf<String?>(null) }
+    var newAppOrder by remember { mutableStateOf<List<String>?>(null) }
+    val appChoice = newAppOrder?.let { appSettings.streamingApps.copy(order = it) } ?: appSettings.streamingApps
+    val streamingApps = remember(installedApps, appChoice) {
+        installedApps?.let { StreamingApps.shown(it, appChoice) }
+    }
+    LaunchedEffect(appSettings.streamingApps.order) { if (movingApp == null) newAppOrder = null }
+    fun finishMovingApp() {
+        if (movingApp == null) return
+        movingApp = null
+        newAppOrder?.let(onArrangeApps)
+    }
+    BackHandler(enabled = movingApp != null) { finishMovingApp() }
+    // Per Sprachbefehl weggeschaltet oder die App gerade deinstalliert: nicht im Verschieben hängen bleiben.
+    DisposableEffect(Unit) { onDispose { finishMovingApp() } }
+    LaunchedEffect(streamingApps) { if (streamingApps?.none { it.packageName == movingApp } == true) finishMovingApp() }
+    val appRowState = rememberLazyListState()
+    val movingTile = remember { BringIntoViewRequester() }
+    LaunchedEffect(newAppOrder) {
+        if (movingApp == null) return@LaunchedEffect
+        // Erst nach der Messung sitzt die Kachel am neuen Platz.
+        withFrameNanos { }
+        movingTile.bringIntoView()
+    }
+    fun moveApp(delta: Int) {
+        val moved = StreamingApps.move(installedApps ?: return, appChoice, movingApp ?: return, delta)
+        if (moved.order == appChoice.order) return
+        // Sonst folgt die Leiste der Kachel, die links am Rand stand, statt stehen zu bleiben.
+        appRowState.requestScrollToItem(appRowState.firstVisibleItemIndex, appRowState.firstVisibleItemScrollOffset)
+        newAppOrder = moved.order
     }
     // Die erste Zeile, die es gerade gibt - in der eingestellten Reihenfolge.
     val firstRow = if (elsewhere != null) {
@@ -422,17 +466,39 @@ fun HomeScreen(
                         item(key = "streaming-apps") {
                             CompositionLocalProvider(LocalBringIntoViewSpec provides tvBringIntoViewSpec) {
                                 LazyRow(
-                                    modifier = trackRowFocus(HomeRow.StreamingApps),
+                                    state = appRowState,
+                                    modifier = trackRowFocus(HomeRow.StreamingApps).onPreviewKeyEvent { event ->
+                                        // Beim Verschieben bleibt der Fokus auf der Kachel: links/rechts schieben,
+                                        // hoch/runter tun nichts. OK landet bei der Kachel, ZURÜCK beim BackHandler.
+                                        if (movingApp == null) return@onPreviewKeyEvent false
+                                        val delta = when (event.key) {
+                                            Key.DirectionLeft -> -1
+                                            Key.DirectionRight -> 1
+                                            Key.DirectionUp, Key.DirectionDown -> 0
+                                            else -> return@onPreviewKeyEvent false
+                                        }
+                                        if (event.type == KeyEventType.KeyDown && delta != 0) moveApp(delta)
+                                        true
+                                    },
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     contentPadding = APP_ROW_PADDING,
                                 ) {
                                     itemsIndexed(streamingApps, key = { _, app -> app.packageName }) { index, app ->
+                                        val moving = app.packageName == movingApp
                                         StreamingAppTile(
                                             app = app,
                                             appArt = appArt,
-                                            onClick = { onOpenApp(app) },
-                                            onLongClick = { menu = HomeMenu.App(app) },
-                                            modifier = firstTileModifier(HomeRow.StreamingApps, index),
+                                            moving = moving,
+                                            onClick = { if (movingApp != null) finishMovingApp() else onOpenApp(app) },
+                                            onLongClick = { if (movingApp != null) finishMovingApp() else menu = HomeMenu.App(app) },
+                                            modifier = firstTileModifier(HomeRow.StreamingApps, index).then(
+                                                when {
+                                                    moving -> Modifier.bringIntoViewRequester(movingTile)
+                                                    // Die anderen rücken sichtbar zur Seite.
+                                                    movingApp != null -> Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                                    else -> Modifier
+                                                },
+                                            ),
                                         )
                                     }
                                 }
@@ -731,8 +797,10 @@ fun HomeScreen(
                         onDismissNewEpisodes(request.seriesId)
                     },
                 )
-                is HomeMenu.App -> listOf(
+                is HomeMenu.App -> listOfNotNull(
                     MenuAction("Öffnen", R.drawable.ic_play) { onOpenApp(request.app) },
+                    MenuAction("Verschieben", R.drawable.ic_sort) { movingApp = request.app.packageName }
+                        .takeIf { streamingApps.orEmpty().size > 1 },
                     MenuAction("Ausblenden", R.drawable.ic_close) {
                         refocusRow = HomeRow.StreamingApps
                         onHideApp(request.app)
@@ -1023,11 +1091,15 @@ private fun RowScope.HeroProgress(entry: WatchHistoryEntity, nowPlaying: NowPlay
     }
 }
 
-/** App in der Streaming-Leiste: ihr eigenes Fernseher-Banner, sonst Symbol und Name. */
+/**
+ * App in der Streaming-Leiste: ihr eigenes Fernseher-Banner, sonst Symbol und Name. [moving] = wird
+ * gerade verschoben, dann liegen Pfeile und "OK" darüber.
+ */
 @Composable
 private fun StreamingAppTile(
     app: StreamingApp,
     appArt: AppArtSource,
+    moving: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1049,25 +1121,47 @@ private fun StreamingAppTile(
         scale = StreamHubFocus.cardScale(),
         border = StreamHubFocus.cardBorder(StreamHubShapes.field),
     ) {
-        val loaded = art ?: return@Card
-        val image = loaded.image
-        if (image != null && loaded.isBanner) {
-            Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
-            ) {
-                if (image != null) Image(bitmap = image, contentDescription = null, modifier = Modifier.size(28.dp))
-                Text(
-                    text = app.name,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize()) {
+            art?.let { AppPicture(app.name, it) }
+            if (moving) MovingOverlay()
         }
+    }
+}
+
+@Composable
+private fun AppPicture(name: String, art: AppArt) {
+    val image = art.image
+    if (image != null && art.isBanner) {
+        Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        return
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+    ) {
+        if (image != null) Image(bitmap = image, contentDescription = null, modifier = Modifier.size(28.dp))
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** "◀ OK ▶" über der Kachel, die gerade verschoben wird. */
+@Composable
+private fun MovingOverlay() {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 6.dp),
+    ) {
+        val arrow = painterResource(R.drawable.ic_play)
+        Icon(painter = arrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp).rotate(180f))
+        Text(text = "OK", style = MaterialTheme.typography.labelLarge, color = Color.White)
+        Icon(painter = arrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
     }
 }
 

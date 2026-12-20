@@ -23,25 +23,33 @@ data class StreamingApp(val app: InstalledApp, val name: String, val known: Bool
  * sichtbar, alle anderen Apps nicht. Gespeichert als "paket,-paket,…" (Minus = ausgeblendet) -
  * nur die Abweichungen, damit ein später installierter Anbieter von selbst erscheint.
  */
-data class StreamingAppChoice(val overrides: Map<String, Boolean> = emptyMap()) {
+data class StreamingAppChoice(
+    val overrides: Map<String, Boolean> = emptyMap(),
+    /** Selbst gewählte Reihenfolge (Paketnamen); leer = wie im Katalog. Was hier fehlt, steht dahinter. */
+    val order: List<String> = emptyList(),
+) {
 
     fun isShown(app: StreamingApp): Boolean = overrides[app.packageName] ?: app.known
 
     fun with(packageName: String, shown: Boolean): StreamingAppChoice =
-        StreamingAppChoice(overrides + (packageName to shown))
+        copy(overrides = overrides + (packageName to shown))
 
     fun serialize(): String = overrides.entries.joinToString(",") { (pkg, shown) -> if (shown) pkg else "-$pkg" }
 
+    fun serializeOrder(): String = order.joinToString(",")
+
     companion object {
-        fun parse(stored: String?): StreamingAppChoice = StreamingAppChoice(
-            stored.orEmpty().split(',').map { it.trim() }.filter { it.removePrefix("-").isNotEmpty() }
+        fun parse(stored: String?, storedOrder: String? = null): StreamingAppChoice = StreamingAppChoice(
+            overrides = stored.orEmpty().split(',').map { it.trim() }.filter { it.removePrefix("-").isNotEmpty() }
                 .associate { it.removePrefix("-") to !it.startsWith("-") },
+            order = storedOrder.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
         )
     }
 }
 
 /**
- * Streaming-Anbieter, die von selbst in der Leiste erscheinen - Reihenfolge = Reihenfolge dort.
+ * Streaming-Anbieter, die von selbst in der Leiste erscheinen - Reihenfolge = Reihenfolge dort,
+ * solange der Nutzer nichts verschoben hat.
  * Es ist nur eine Erkennungshilfe: gezeigt wird ausschließlich, was installiert ist, und was hier
  * fehlt, lässt sich in den Einstellungen dazuschalten.
  *
@@ -145,9 +153,10 @@ object StreamingApps {
     /**
      * Alle installierten Apps in der Reihenfolge der Leiste: erst die bekannten Anbieter, dann der
      * Rest nach Alphabet. Von einem Anbieter zählt nur eine App als bekannt - auf manchen Geräten
-     * liegen Fernseher- und Handy-Ausgabe nebeneinander.
+     * liegen Fernseher- und Handy-Ausgabe nebeneinander. Eine eigene Reihenfolge ([order]) geht vor;
+     * später installierte Anbieter reihen sich dahinter ein, statt die gewohnten Plätze zu verrücken.
      */
-    fun arrange(installed: List<InstalledApp>): List<StreamingApp> {
+    fun arrange(installed: List<InstalledApp>, order: List<String> = emptyList()): List<StreamingApp> {
         val byPackage = installed.associateBy { it.packageName }
         val taken = mutableSetOf<String>()
         val known = CATALOG.mapNotNull { service ->
@@ -160,12 +169,33 @@ object StreamingApps {
         val others = installed.filter { it.packageName !in taken }
             .sortedBy { it.label.lowercase(Locale.getDefault()) }
             .map { StreamingApp(it, it.label, known = false) }
-        return known + others
+        val apps = known + others
+        if (order.isEmpty()) return apps
+        val place = order.withIndex().associate { (index, packageName) -> packageName to index }
+        return apps.sortedBy { place[it.packageName] ?: Int.MAX_VALUE }
     }
 
     /** Inhalt der Leiste. */
     fun shown(installed: List<InstalledApp>, choice: StreamingAppChoice): List<StreamingApp> =
-        arrange(installed).filter(choice::isShown)
+        arrange(installed, choice.order).filter(choice::isShown)
+
+    /**
+     * [packageName] in der Leiste um einen Platz verschoben, [delta] -1 = nach links, +1 = nach
+     * rechts; am Rand unverändert. Ausgeblendete Anbieter behalten ihren Platz in der Reihenfolge -
+     * wieder eingeblendet, stehen sie da, wo sie waren.
+     */
+    fun move(installed: List<InstalledApp>, choice: StreamingAppChoice, packageName: String, delta: Int): StreamingAppChoice {
+        val apps = arrange(installed, choice.order)
+        val shown = apps.filter(choice::isShown).map { it.packageName }
+        val index = shown.indexOf(packageName)
+        val neighbour = shown.getOrNull(index + delta)
+        if (index < 0 || neighbour == null || delta == 0) return choice
+        val order = apps.filter { it.known || choice.isShown(it) || it.packageName in choice.order }
+            .mapTo(mutableListOf()) { it.packageName }
+        order.remove(packageName)
+        order.add(order.indexOf(neighbour) + if (delta > 0) 1 else 0, packageName)
+        return choice.copy(order = order)
+    }
 
     private val catalogPackages: Set<String> = CATALOG.flatMap { it.packages }.toSet()
 

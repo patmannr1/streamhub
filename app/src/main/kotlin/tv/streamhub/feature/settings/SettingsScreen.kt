@@ -303,6 +303,7 @@ fun SettingsScreen(
             rowShown = HomeRowKind.STREAMING_APPS in layout.visible,
             onToggleRow = { viewModel.setHomeLayout(layout.toggle(HomeRowKind.STREAMING_APPS)) },
             onSetShown = viewModel::setStreamingAppShown,
+            onResetOrder = viewModel::resetStreamingAppOrder,
         )
 
         if (sources.iptv) {
@@ -563,7 +564,7 @@ fun SettingsScreen(
     }
 }
 
-/** Streaming-Leiste der Startseite: ganz an/aus und jede App einzeln. */
+/** Streaming-Leiste der Startseite: ganz an/aus, jede App einzeln, Reihenfolge zurück auf Standard. */
 @Composable
 private fun StreamingAppsSection(
     installed: List<InstalledApp>,
@@ -571,9 +572,10 @@ private fun StreamingAppsSection(
     rowShown: Boolean,
     onToggleRow: () -> Unit,
     onSetShown: (packageName: String, shown: Boolean) -> Unit,
+    onResetOrder: () -> Unit,
 ) {
     var showAll by rememberSaveable { mutableStateOf(false) }
-    val apps = remember(installed) { StreamingApps.arrange(installed) }
+    val apps = remember(installed, choice.order) { StreamingApps.arrange(installed, choice.order) }
     // Oben: bekannte Anbieter und was beim Öffnen der Seite schon dazugeschaltet war. Nicht
     // nachführen - sonst verschwände eine eben abgeschaltete App samt Fokus aus der Liste.
     val (main, others) = remember(apps) { apps.partition { it.known || choice.isShown(it) } }
@@ -586,7 +588,7 @@ private fun StreamingAppsSection(
     )
     Text(
         text = "Leiste unter dem großen Bild der Startseite, mit den Streaming-Apps dieses Geräts. Neu installierte Anbieter " +
-            "erscheinen von selbst. OK blendet eine App ein oder aus.",
+            "erscheinen von selbst. OK blendet eine App ein oder aus. Verschieben geht auf der Startseite: langes OK auf eine App.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.widthIn(max = 760.dp),
@@ -602,6 +604,10 @@ private fun StreamingAppsSection(
         )
     }
     AppToggles(main, choice, onSetShown)
+    // Immer da, aus demselben Grund wie "Startseite zurücksetzen".
+    Button(onClick = onResetOrder, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+        Text(text = if (choice.order.isEmpty()) "Reihenfolge: Standard" else "Reihenfolge zurücksetzen")
+    }
     if (others.isNotEmpty()) {
         Button(onClick = { showAll = !showAll }, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
             Text(text = if (showAll) "Andere Apps verbergen" else "Andere App hinzufügen (${others.size})")

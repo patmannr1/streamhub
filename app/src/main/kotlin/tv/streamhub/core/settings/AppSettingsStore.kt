@@ -61,7 +61,7 @@ data class AppSettings(
     val festiveDecor: Boolean = true,
     /** Fehlt beim Anbieter eine Beschreibung, bei Wikipedia und TVmaze nachsehen (siehe ExternalPlots). */
     val externalPlots: Boolean = true,
-    /** Welche Apps in der Streaming-Leiste stehen; die ganze Leiste ist eine Zeile in [homeLayout]. */
+    /** Welche Apps in der Streaming-Leiste stehen und in welcher Reihenfolge; die ganze Leiste ist eine Zeile in [homeLayout]. */
     val streamingApps: StreamingAppChoice = StreamingAppChoice(),
 )
 
@@ -84,6 +84,7 @@ class AppSettingsStore(private val context: Context) {
     private val festiveDecorKey = booleanPreferencesKey("festive_decor")
     private val externalPlotsKey = booleanPreferencesKey("external_plots")
     private val streamingAppsKey = stringPreferencesKey("streaming_apps")
+    private val streamingAppOrderKey = stringPreferencesKey("streaming_app_order")
 
     val settings: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
         AppSettings(
@@ -103,7 +104,7 @@ class AppSettingsStore(private val context: Context) {
             showScores = prefs[showScoresKey] ?: false,
             festiveDecor = prefs[festiveDecorKey] ?: true,
             externalPlots = prefs[externalPlotsKey] ?: true,
-            streamingApps = StreamingAppChoice.parse(prefs[streamingAppsKey]),
+            streamingApps = StreamingAppChoice.parse(prefs[streamingAppsKey], prefs[streamingAppOrderKey]),
         )
     }
 
@@ -163,6 +164,11 @@ class AppSettingsStore(private val context: Context) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[streamingAppsKey] = StreamingAppChoice.parse(prefs[streamingAppsKey]).with(packageName, shown).serialize()
         }
+    }
+
+    /** Leer = wieder die Reihenfolge ab Werk. */
+    suspend fun setStreamingAppOrder(order: List<String>) {
+        context.appSettingsDataStore.edit { it[streamingAppOrderKey] = StreamingAppChoice(order = order).serializeOrder() }
     }
 
     suspend fun setScreensaverMinutes(minutes: Int) {

@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -32,7 +30,6 @@ import tv.streamhub.R
 import tv.streamhub.core.designsystem.StreamHubShapes
 import tv.streamhub.core.designsystem.TvSafeArea
 import tv.streamhub.core.designsystem.rememberClock
-import tv.streamhub.core.util.SmartTubeLauncher
 
 /**
  * [needsIptv]: der Bereich lebt vom Fernsehanbieter (Xtream oder M3U) und fehlt ohne ihn ganz.
@@ -95,18 +92,6 @@ fun AppHeader(
                 label = section.label,
                 selected = section == currentSection,
                 onClick = { onNavigateSection(section) },
-            )
-        }
-
-        // YouTube ist kein StreamHub-Bereich, sondern ein Sprung nach SmartTube: deshalb keine
-        // AppSection (das waere ein Screen), nie "ausgewaehlt" - und ohne installiertes SmartTube
-        // gar nicht vorhanden statt als toter Menuepunkt.
-        val context = LocalContext.current
-        if (remember { SmartTubeLauncher.installedPackage(context) } != null) {
-            NavPill(
-                label = "YouTube",
-                selected = false,
-                onClick = { SmartTubeLauncher.open(context) },
             )
         }
 
