@@ -12,6 +12,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -32,6 +33,9 @@ import kotlinx.serialization.json.put
  * Abstürze landen zuerst in einer Datei (der Prozess stirbt, bevor das Netz fertig wäre) und gehen
  * beim nächsten Start hinaus.
  *
+ * Dasselbe steht zusätzlich auf dem Gerät ([LocalLog]): daraus entsteht der Fehlerbericht, und ohne
+ * Heimserver ist es das einzige Protokoll.
+ *
  * Lesen am Server: `redis-cli LRANGE streamhub:protokoll:<raum> 0 50`
  */
 object EventLog {
@@ -39,6 +43,8 @@ object EventLog {
     private const val MAX_ENTRIES = 500
     private const val FLUSH_DELAY_MS = 3_000L
     private const val CRASH_FILE = "absturz.txt"
+    private const val LAST_CRASH_FILE = "letzter-absturz.txt"
+    private const val LOCAL_FILE = "protokoll.jsonl"
     /** Ab dieser Länge kommt jede Wiedergabe als Zeile ins Protokoll (kürzere nur mit Auffälligkeiten). */
     private const val RECEPTION_LOG_MIN_S = 120L
     private const val RECEPTION_KEEP_S = 9 * 24 * 60 * 60
@@ -55,6 +61,11 @@ object EventLog {
     private var room: suspend () -> String = { "unbekannt" }
     private var version = ""
     private lateinit var crashFile: File
+    private lateinit var lastCrashFile: File
+    private var local: LocalLog? = null
+    /** Eine Zeile nach der anderen, in der Reihenfolge des Aufrufs. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val localWriter = Dispatchers.IO.limitedParallelism(1)
     @Volatile private var flushScheduled = false
 
     fun init(context: Context, scope: CoroutineScope, settings: SyncSettingsStore, version: String, room: suspend () -> String) {
@@ -63,11 +74,15 @@ object EventLog {
         this.version = version
         this.room = room
         crashFile = File(context.filesDir, CRASH_FILE)
+        lastCrashFile = File(context.filesDir, LAST_CRASH_FILE)
+        local = LocalLog(File(context.filesDir, LOCAL_FILE))
         installCrashHandler()
         // Absturz vom letzten Mal nachreichen.
         if (crashFile.exists()) {
             runCatching { crashFile.readText() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { enqueue("absturz", it) }
-            crashFile.delete()
+            // Für den Fehlerbericht aufheben (renameTo behält den Zeitpunkt des Absturzes).
+            lastCrashFile.delete()
+            if (!crashFile.renameTo(lastCrashFile)) crashFile.delete()
         }
         log("start", "StreamHub $version auf ${Build.MODEL} (Android ${Build.VERSION.RELEASE})")
     }
@@ -85,6 +100,7 @@ object EventLog {
             put("text", redact(text).take(4000))
             put("version", version)
         }.toString()
+        local?.let { log -> scope?.launch(localWriter) { log.add(entry) } }
         pending.add(entry)
         scheduleFlush()
     }
@@ -103,7 +119,12 @@ object EventLog {
 
     private suspend fun flush() {
         val store = settings ?: return
-        val address = RedisClient.parseAddress(store.settings.first().address) ?: return
+        val address = RedisClient.parseAddress(store.settings.first().address) ?: run {
+            // Kein Heimserver: hier holt die Einträge nie jemand ab, sie stehen auf dem Gerät.
+            pending.clear()
+            pendingEvents.clear()
+            return
+        }
         val entries = generateSequence { pending.poll() }.toList()
         val events = generateSequence { pendingEvents.poll() }.toList()
         if (entries.isEmpty() && events.isEmpty()) return
@@ -210,19 +231,32 @@ object EventLog {
 
     private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.GERMANY).format(Date())
 
-    /** Die letzten [count] Einträge dieses Geräts, neueste zuerst, als (Zeit, Art, Text); leer bei Redis-Problemen. */
+    /** Die letzten [count] Einträge dieses Geräts, neueste zuerst, als (Zeit, Art, Text). */
     suspend fun recent(count: Int): List<Triple<String, String, String>> {
         val store = settings ?: return emptyList()
-        val address = RedisClient.parseAddress(store.settings.first().address) ?: return emptyList()
+        val address = RedisClient.parseAddress(store.settings.first().address) ?: return recentLocal(count)
         val key = "streamhub:protokoll:${room()}"
         val raw = kotlinx.coroutines.withContext(Dispatchers.IO) {
             runCatching { RedisClient(address.first, address.second).use { it.lrange(key, 0, count - 1) } }.getOrNull()
-        }.orEmpty()
-        return raw.mapNotNull { entry ->
-            val json = runCatching { Json.parseToJsonElement(entry).jsonObject }.getOrNull() ?: return@mapNotNull null
-            fun field(name: String) = json[name]?.jsonPrimitive?.contentOrNull.orEmpty()
-            Triple(field("zeit"), field("art"), field("text"))
         }
+        return raw?.mapNotNull(::parseEntry) ?: recentLocal(count)
+    }
+
+    /** Wie [recent], aber immer aus dem Protokoll auf dem Gerät. */
+    suspend fun recentLocal(count: Int): List<Triple<String, String, String>> =
+        kotlinx.coroutines.withContext(localWriter) { local?.recent(count).orEmpty() }.mapNotNull(::parseEntry)
+
+    private fun parseEntry(entry: String): Triple<String, String, String>? {
+        val json = runCatching { Json.parseToJsonElement(entry).jsonObject }.getOrNull() ?: return null
+        fun field(name: String) = json[name]?.jsonPrimitive?.contentOrNull.orEmpty()
+        return Triple(field("zeit"), field("art"), field("text"))
+    }
+
+    /** Der letzte Absturz dieses Geräts - bleibt stehen, bis der nächste ihn ablöst. */
+    suspend fun lastCrash(): LastCrash? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        runCatching {
+            lastCrashFile.takeIf { it.exists() }?.let { LastCrash(it.lastModified(), it.readText()) }
+        }.getOrNull()
     }
 
     private fun installCrashHandler() {
@@ -230,7 +264,7 @@ object EventLog {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
                 val trace = Log.getStackTraceString(error).lineSequence().take(40).joinToString("\n")
-                crashFile.writeText("Thread ${thread.name}: $trace")
+                crashFile.writeText("StreamHub $version, Thread ${thread.name}: $trace")
             }
             previous?.uncaughtException(thread, error)
         }

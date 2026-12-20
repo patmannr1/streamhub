@@ -275,6 +275,7 @@ private fun VodInfoPanel(viewModel: VodViewModel, items: List<VodItemEntity>, fo
         title = item?.name,
         meta = listOfNotNull(detail?.releaseDate?.take(4)) + splitGenres(detail?.genre, max = 2) + listOfNotNull(detail?.duration),
         plot = detail?.plot,
+        plotSource = detail?.plotSource,
         loading = item != null && detail == null,
         modifier = Modifier.padding(start = 20.dp, end = TvSafeArea.horizontal, top = 8.dp),
     )

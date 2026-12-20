@@ -29,8 +29,15 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 43
-        versionName = "0.9.19"
+        versionCode = 47
+        versionName = "0.9.20"
+
+        // Damit stellt sich die App bei Wikipedia und TVmaze vor (siehe NetworkModule).
+        buildConfigField(
+            "String",
+            "PROJECT_URL",
+            "\"https://github.com/" + providers.gradleProperty("streamhub.githubRepo").getOrElse("") + "\"",
+        )
 
         // Nur die beiden Prozessorarten der eigenen Geräte: Shield (arm64-v8a) und Fire TV Stick 4K
         // (Fire OS 6 läuft 32-bittig, armeabi-v7a). Die x86-Kopien der FFmpeg-Bibliothek wären
@@ -145,6 +152,8 @@ dependencies {
 
     // Filme direkt von einer Windows-/NAS-Freigabe (SMB 2/3), siehe core/share.
     implementation(libs.smbj)
+    // QR-Code für "Mit dem Handy einrichten" und den Fehlerbericht.
+    implementation(libs.zxing.core)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

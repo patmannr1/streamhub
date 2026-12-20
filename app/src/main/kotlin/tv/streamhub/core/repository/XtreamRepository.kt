@@ -19,6 +19,9 @@ import tv.streamhub.core.database.SeriesEntity
 import tv.streamhub.core.database.VodCategoryEntity
 import tv.streamhub.core.database.VodDao
 import tv.streamhub.core.database.VodItemEntity
+import tv.streamhub.core.description.ExternalPlots
+import tv.streamhub.core.description.PlotSource
+import tv.streamhub.core.description.TitleKind
 import tv.streamhub.core.livetv.ChannelGroup
 import tv.streamhub.core.livetv.ChannelGrouping
 import tv.streamhub.core.livetv.M3uParser
@@ -34,7 +37,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import tv.streamhub.core.database.CatalogSearch
-import tv.streamhub.core.network.textOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -45,6 +47,8 @@ import tv.streamhub.core.network.XtreamLoginResponse
 import tv.streamhub.core.network.decodeXtreamText
 import tv.streamhub.core.network.toEpochMillisOrNull
 import tv.streamhub.core.network.toIntOrZero
+import tv.streamhub.core.network.usablePlot
+import tv.streamhub.core.network.xtreamInfo
 import tv.streamhub.core.security.XtreamCredentials
 import kotlinx.coroutines.flow.Flow
 import java.text.SimpleDateFormat
@@ -107,6 +111,8 @@ data class SeriesDetail(
     val genre: String? = null,
     val releaseDate: String? = null,
     val youtubeTrailerId: String? = null,
+    /** Gesetzt, wenn [plot] nicht vom Anbieter stammt. */
+    val plotSource: PlotSource? = null,
 )
 
 data class VodDetail(
@@ -120,7 +126,14 @@ data class VodDetail(
     /** Regie und Darsteller, wie das Panel sie liefert (kommagetrennt) - nicht jeder Anbieter füllt sie. */
     val director: String? = null,
     val cast: String? = null,
-)
+    /** Gesetzt, wenn [plot] nicht vom Anbieter stammt. */
+    val plotSource: PlotSource? = null,
+) {
+    companion object {
+        /** Der Abruf ist gescheitert: Titel und Plakat aus dem Katalog bleiben, Angaben gibt es keine. */
+        val EMPTY = VodDetail(null, null, null, null, null, null, null)
+    }
+}
 
 /**
  * Single Source of Truth für Live-TV/VOD/Serien: orchestriert Xtream-API <-> Room-Cache.
@@ -135,6 +148,7 @@ class XtreamRepository(
     private val vodDao: VodDao,
     private val seriesDao: SeriesDao,
     private val apiFactory: (baseUrl: String) -> XtreamApiService,
+    private val externalPlots: ExternalPlots,
     private val playlistClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -720,7 +734,7 @@ class XtreamRepository(
     /**
      * Erweiterte Filmdetails (großes Bild, Beschreibung, Trailer, Regie, Darsteller) für Detailscreen,
      * Infoleiste und Bildschirmschoner. null = nicht eingeloggt oder der Abruf ist fehlgeschlagen
-     * (dann versucht es der nächste Aufruf neu).
+     * (dann versucht es der nächste Aufruf neu). Eine fehlende Beschreibung ergänzt [withPlot].
      */
     suspend fun fetchVodDetail(streamId: Int): VodDetail? {
         val load = synchronized(vodDetailLock) {
@@ -733,10 +747,21 @@ class XtreamRepository(
         return load.await()
     }
 
+    /**
+     * [detail] mit Beschreibung, notfalls von Wikipedia ([ExternalPlots]). Ein eigener Schritt,
+     * damit Plakat und Angaben nicht auf eine zweite Abfrage warten.
+     */
+    suspend fun withPlot(streamId: Int, detail: VodDetail): VodDetail {
+        if (detail.plot != null) return detail
+        val name = vodDao.item(streamId)?.name ?: return detail
+        val found = externalPlots.find(TitleKind.MOVIE, name, detail.releaseDate) ?: return detail
+        return detail.copy(plot = found.text, plotSource = found.source)
+    }
+
     /** Details im Hintergrund vorladen (Nachbarn auf der Detailseite, im Raster). Schon Geladenes kostet nichts. */
     fun prefetchVodDetails(streamIds: List<Int>) {
         if (api == null) return
-        streamIds.distinct().forEach { id -> detailScope.launch { fetchVodDetail(id) } }
+        streamIds.distinct().forEach { id -> detailScope.launch { fetchVodDetail(id)?.let { withPlot(id, it) } } }
     }
 
     private fun clearVodDetails() {
@@ -768,18 +793,18 @@ class XtreamRepository(
         val api = api ?: return null
         val creds = credentials ?: return null
         return try {
-            val info = api.getVodInfo(creds.username, creds.password, vodId = streamId).info ?: return null
+            val info = api.getVodInfo(creds.username, creds.password, vodId = streamId).info.xtreamInfo()
             VodDetail(
-                plot = (info.plot ?: info.description)?.takeIf { it.isNotBlank() },
-                posterUrl = (info.coverBig ?: info.movieImage)?.takeIf { it.isNotBlank() },
-                backdropUrl = info.backdropPath.firstOrNull { it.isNotBlank() },
-                genre = info.genre?.takeIf { it.isNotBlank() },
-                releaseDate = info.releasedate?.takeIf { it.isNotBlank() },
-                duration = info.duration?.takeIf { it.isNotBlank() },
-                youtubeTrailerId = info.youtubeTrailer?.takeIf { it.isNotBlank() },
-                director = info.director.textOrNull(),
+                plot = info.plot,
+                posterUrl = info.text("cover_big", "movie_image"),
+                backdropUrl = info.first("backdrop_path"),
+                genre = info.text("genre"),
+                releaseDate = info.text("releasedate", "release_date", "releaseDate"),
+                duration = info.text("duration"),
+                youtubeTrailerId = info.text("youtube_trailer"),
+                director = info.text("director"),
                 // Manche Panels füllen "cast", andere "actors" - beides heißt dasselbe.
-                cast = info.cast.textOrNull() ?: info.actors.textOrNull(),
+                cast = info.text("cast", "actors"),
             )
         } catch (e: Exception) {
             null
@@ -812,7 +837,7 @@ class XtreamRepository(
                     name = dto.name,
                     categoryId = categoryId,
                     cover = dto.cover,
-                    plot = dto.plot,
+                    plot = usablePlot(dto.plot),
                     rating = dto.rating,
                     lastModifiedAt = dto.lastModified.toEpochMillisOrNull(),
                 )
@@ -844,19 +869,32 @@ class XtreamRepository(
                     )
                 }
             }
-            val info = response.info
+            val info = response.info.xtreamInfo()
             SeriesDetail(
                 episodesBySeason = bySeason,
-                plot = info?.plot?.takeIf { it.isNotBlank() },
-                posterUrl = info?.cover?.takeIf { it.isNotBlank() },
-                backdropUrl = info?.backdropPath?.firstOrNull { it.isNotBlank() },
-                genre = info?.genre?.takeIf { it.isNotBlank() },
-                releaseDate = info?.releaseDate?.takeIf { it.isNotBlank() },
-                youtubeTrailerId = info?.youtubeTrailer?.takeIf { it.isNotBlank() },
+                plot = info.plot,
+                posterUrl = info.text("cover"),
+                backdropUrl = info.first("backdrop_path"),
+                genre = info.text("genre"),
+                releaseDate = info.text("releaseDate", "release_date", "releasedate"),
+                youtubeTrailerId = info.text("youtube_trailer"),
             )
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * [detail] mit Beschreibung: aus den Details, sonst aus dem Katalog, sonst von Wikipedia oder TVmaze.
+     * Getrennt von [fetchSeriesDetail], weil das auch im Hintergrund für viele Serien läuft (neue
+     * Folgen suchen) - dort braucht niemand den Text.
+     */
+    suspend fun withPlot(seriesId: Int, detail: SeriesDetail): SeriesDetail {
+        if (detail.plot != null) return detail
+        val series = seriesDao.byId(seriesId) ?: return detail
+        usablePlot(series.plot)?.let { return detail.copy(plot = it) }
+        val found = externalPlots.find(TitleKind.SERIES, series.name, detail.releaseDate) ?: return detail
+        return detail.copy(plot = found.text, plotSource = found.source)
     }
 
     /** Baut die Episoden-Stream-URL: /series/{user}/{pass}/{episode_id}.{container_extension} */

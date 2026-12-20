@@ -10,6 +10,7 @@ import tv.streamhub.core.sport.SportRepository
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import tv.streamhub.core.database.ReminderDao
+import tv.streamhub.core.description.ExternalPlots
 import tv.streamhub.core.diagnostics.EventLog
 import tv.streamhub.core.epg.EpgImportWorker
 import tv.streamhub.core.epg.EpgImporter
@@ -132,6 +133,14 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         val database = AppDatabase.build(this)
         credentialsStore = CredentialsStore(this)
+        appSettingsStore = AppSettingsStore(this)
+        val externalPlots = ExternalPlots(
+            wikipedia = NetworkModule.createWikipediaApi(),
+            tvMaze = NetworkModule.createTvMazeApi(),
+            dao = database.externalPlotDao(),
+            enabled = { appSettingsStore.settings.first().externalPlots },
+        )
+        applicationScope.launch { externalPlots.deleteExpired() }
         xtreamRepository = XtreamRepository(
             liveTvDao = database.liveTvDao(),
             epgDao = database.epgDao(),
@@ -140,6 +149,7 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
             vodDao = database.vodDao(),
             seriesDao = database.seriesDao(),
             apiFactory = { baseUrl -> NetworkModule.createXtreamApi(baseUrl) },
+            externalPlots = externalPlots,
         )
         seriesUpdates = SeriesUpdates(this, xtreamRepository)
         installedApps = InstalledApps(this, applicationScope)
@@ -154,7 +164,6 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
         // bestehende Installationen behalten ihren bisherigen Heimserver. Liest nur zwei kleine
         // Einstellungsdateien, ohne Entschlüsseln.
         runBlocking { syncSettingsStore.migrateLegacyDefault { credentialsStore.sources.first().any } }
-        appSettingsStore = AppSettingsStore(this)
         // Netzwerkfreigabe: Zugangsdaten bereitlegen, sobald (und wann immer) sie sich ändern -
         // Player und Ordneransicht greifen darüber zu.
         applicationScope.launch { credentialsStore.shareCredentials.collect { SmbShare.configure(it) } }

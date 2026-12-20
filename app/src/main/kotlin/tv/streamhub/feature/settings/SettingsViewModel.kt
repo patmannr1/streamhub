@@ -61,6 +61,10 @@ class SettingsViewModel(
         viewModelScope.launch { appSettingsStore.setFestiveDecor(enabled) }
     }
 
+    fun setExternalPlots(enabled: Boolean) {
+        viewModelScope.launch { appSettingsStore.setExternalPlots(enabled) }
+    }
+
     fun setStreamingAppShown(packageName: String, shown: Boolean) {
         viewModelScope.launch { appSettingsStore.setStreamingAppShown(packageName, shown) }
     }

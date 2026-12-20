@@ -16,7 +16,6 @@ import kotlinx.coroutines.withContext
 import tv.streamhub.core.security.XtreamCredentials
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface SetupUiState {
@@ -41,6 +40,27 @@ class SetupViewModel(
     private val _uiState = MutableStateFlow<SetupUiState>(SetupUiState.Idle)
     val uiState: StateFlow<SetupUiState> = _uiState
 
+    /** Dieselbe Einrichtung am Handy (siehe PhonePanel) - sie füllt die Formulare hier aus. */
+    val phonePages = SetupPhonePages { source, fields ->
+        fun field(name: String) = fields[name].orEmpty()
+        // Kommt aus einem Thread des Handy-Servers; die Formulare laufen auf dem Hauptthread.
+        viewModelScope.launch {
+            val address = field(SetupField.ADDRESS)
+            when (source) {
+                SetupSource.IPTV -> submitIptv(address, field(SetupField.USER), field(SetupField.PASSWORD))
+                SetupSource.PLAYLIST -> submitPlaylist(address, field(SetupField.GUIDE))
+                SetupSource.MEDIA_SERVER -> submitMediaServer(address, field(SetupField.USER), field(SetupField.PASSWORD))
+                SetupSource.SHARE -> submitShare(address, field(SetupField.USER), field(SetupField.PASSWORD))
+            }
+        }
+    }
+
+    /** Neuer Stand - für den Fernseher und, falls von dort angestoßen, fürs Handy. */
+    private fun show(state: SetupUiState) {
+        phonePages.onResult(state)
+        _uiState.value = state
+    }
+
     /** Fehlermeldung weg, sobald man zur Auswahl zurückgeht. */
     fun reset() {
         if (_uiState.value !is SetupUiState.Loading) _uiState.value = SetupUiState.Idle
@@ -49,19 +69,19 @@ class SetupViewModel(
     fun submitIptv(serverUrl: String, username: String, password: String) {
         val normalizedUrl = normalizeServerUrl(serverUrl)
         if (normalizedUrl.isBlank() || username.isBlank() || password.isBlank()) {
-            _uiState.update { SetupUiState.Error("Bitte alle Felder ausfüllen.") }
+            show(SetupUiState.Error("Bitte alle Felder ausfüllen."))
             return
         }
         val credentials = XtreamCredentials(normalizedUrl, username.trim(), password)
-        _uiState.update { SetupUiState.Loading }
+        show(SetupUiState.Loading)
         viewModelScope.launch {
             when (val result = repository.login(credentials)) {
                 is XtreamLoginResult.Success -> {
                     credentialsStore.saveXtreamCredentials(credentials)
-                    _uiState.update { SetupUiState.Success(SetupSource.IPTV) }
+                    show(SetupUiState.Success(SetupSource.IPTV))
                 }
                 is XtreamLoginResult.Failure -> {
-                    _uiState.update { SetupUiState.Error(result.message) }
+                    show(SetupUiState.Error(result.message))
                 }
             }
         }
@@ -70,11 +90,11 @@ class SetupViewModel(
     fun submitPlaylist(playlistUrl: String, epgUrl: String) {
         val list = normalizeServerUrl(playlistUrl)
         if (list.isBlank()) {
-            _uiState.update { SetupUiState.Error("Bitte die Adresse der Wiedergabeliste eingeben.") }
+            show(SetupUiState.Error("Bitte die Adresse der Wiedergabeliste eingeben."))
             return
         }
         val guide = normalizeServerUrl(epgUrl).takeIf { it.isNotBlank() }
-        _uiState.update { SetupUiState.Loading }
+        show(SetupUiState.Loading)
         viewModelScope.launch {
             // serverUrl = Listenadresse: daraus bildet der Geräteabgleich seinen Schlüssel.
             val credentials = XtreamCredentials(serverUrl = list, username = "", password = "", playlistUrl = list, epgUrl = guide)
@@ -84,10 +104,10 @@ class SetupViewModel(
                     val stored = if (guide == null) credentials.copy(epgUrl = repository.playlistEpgUrl) else credentials
                     repository.bind(stored)
                     credentialsStore.saveXtreamCredentials(stored)
-                    _uiState.update { SetupUiState.Success(SetupSource.PLAYLIST) }
+                    show(SetupUiState.Success(SetupSource.PLAYLIST))
                 },
                 onFailure = { e ->
-                    _uiState.update { SetupUiState.Error(e.message ?: "Die Liste ließ sich nicht laden.") }
+                    show(SetupUiState.Error(e.message ?: "Die Liste ließ sich nicht laden."))
                 },
             )
         }
@@ -95,20 +115,20 @@ class SetupViewModel(
 
     fun submitShare(address: String, username: String, password: String) {
         if (ShareAddress.parse(address) == null) {
-            _uiState.update { SetupUiState.Error("Bitte Rechner und Freigabe angeben, z. B. nas/filme.") }
+            show(SetupUiState.Error("Bitte Rechner und Freigabe angeben, z. B. nas/filme."))
             return
         }
         val credentials = ShareCredentials(address.trim(), username.trim(), password)
-        _uiState.update { SetupUiState.Loading }
+        show(SetupUiState.Loading)
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { SmbShare.test(credentials) } }.fold(
                 onSuccess = {
                     SmbShare.configure(credentials)
                     credentialsStore.saveShareCredentials(credentials)
-                    _uiState.update { SetupUiState.Success(SetupSource.SHARE) }
+                    show(SetupUiState.Success(SetupSource.SHARE))
                 },
                 onFailure = { e ->
-                    _uiState.update { SetupUiState.Error(shareError(e)) }
+                    show(SetupUiState.Error(shareError(e)))
                 },
             )
         }
@@ -118,17 +138,17 @@ class SetupViewModel(
         val normalizedUrl = normalizeServerUrl(serverUrl)
         // Emby erlaubt Benutzer ohne Passwort - nur Adresse und Name sind Pflicht.
         if (normalizedUrl.isBlank() || username.isBlank()) {
-            _uiState.update { SetupUiState.Error("Bitte Server-Adresse und Benutzername eingeben.") }
+            show(SetupUiState.Error("Bitte Server-Adresse und Benutzername eingeben."))
             return
         }
-        _uiState.update { SetupUiState.Loading }
+        show(SetupUiState.Loading)
         viewModelScope.launch {
             when (val result = embyRepository.login(normalizedUrl, username.trim(), password)) {
                 is EmbyLoginResult.Success -> {
                     credentialsStore.saveEmbyCredentials(EmbyCredentials(normalizedUrl, username.trim(), password))
-                    _uiState.update { SetupUiState.Success(SetupSource.MEDIA_SERVER) }
+                    show(SetupUiState.Success(SetupSource.MEDIA_SERVER))
                 }
-                is EmbyLoginResult.Failure -> _uiState.update { SetupUiState.Error(result.message) }
+                is EmbyLoginResult.Failure -> show(SetupUiState.Error(result.message))
             }
         }
     }

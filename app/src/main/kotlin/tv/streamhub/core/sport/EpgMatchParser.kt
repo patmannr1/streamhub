@@ -211,6 +211,8 @@ object EpgMatchParser {
         "zusammenfassung", "best of", "classics", "klassiker", "doku",
         // Fußballmagazin bei Sky Austria: "Fußball: Heimspiel - Austria Salzburg" ist keine Paarung.
         "heimspiel", "backstage", "features", "stories", "legenden", "porträt", "portrait",
+        // "Spoiler Alert - Die KI-Vorschau" (Sky, 18.12.2026) sah aus wie ein Spiel zweier Mannschaften.
+        "vorschau", "spoiler alert",
         // Portugiesisch/Polnisch: Vorschau, Sondersendung, Zusammenfassung.
         "antevisão", "antevisao", "especiais", "resumo", "magazyn", "skrót",
     )

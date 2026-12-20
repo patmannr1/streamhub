@@ -1,11 +1,15 @@
 package tv.streamhub.core.network
 
 import android.util.Log
+import tv.streamhub.BuildConfig
+import tv.streamhub.core.description.TvMazeApi
+import tv.streamhub.core.description.WikipediaApi
 import tv.streamhub.core.sport.OpenLigaDbApi
 import kotlinx.serialization.json.Json
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttp
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -14,7 +18,7 @@ import java.util.concurrent.TimeUnit
 
 object NetworkModule {
 
-    private val json = Json {
+    internal val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
@@ -62,6 +66,29 @@ object NetworkModule {
             .build()
             .create(XtreamApiService::class.java)
     }
+
+    /**
+     * Wikipedia und TVmaze für fehlende Beschreibungen (siehe core/description), beide ohne Konto.
+     * Wikipedia verlangt, dass sich ein Programm mit Namen und Kontakt vorstellt - sonst sind nur
+     * zehn Anfragen je Minute erlaubt. Als Kontakt dient die Projektseite.
+     */
+    private val descriptionClient: OkHttpClient by lazy {
+        val userAgent = "StreamHub/${BuildConfig.VERSION_NAME} (${BuildConfig.PROJECT_URL}) okhttp/${OkHttp.VERSION}"
+        okHttpClient.newBuilder()
+            .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build()) }
+            .build()
+    }
+
+    fun createWikipediaApi(): WikipediaApi = descriptionApi("https://de.wikipedia.org/").create(WikipediaApi::class.java)
+
+    fun createTvMazeApi(): TvMazeApi = descriptionApi("https://api.tvmaze.com/").create(TvMazeApi::class.java)
+
+    private fun descriptionApi(baseUrl: String): Retrofit =
+        Retrofit.Builder()
+            .baseUrl(baseUrl)
+            .client(descriptionClient)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
 
     /** Spielpläne für die Sport-Übersicht (siehe core/sport/OpenLigaDb). */
     fun createOpenLigaDbApi(): OpenLigaDbApi =

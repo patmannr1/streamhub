@@ -2,7 +2,13 @@ package tv.streamhub.feature.player
 
 import tv.streamhub.core.share.smbMediaSource
 import tv.streamhub.core.share.SmbShare
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
@@ -120,7 +126,11 @@ import tv.streamhub.core.player.AudioTrackPolicy
 import tv.streamhub.core.player.DispatcharrLive
 import tv.streamhub.core.player.ByteCounter
 import tv.streamhub.core.player.dispatcharrMediaSource
+import tv.streamhub.core.player.SleepControl
+import tv.streamhub.core.player.SleepTimer
 import tv.streamhub.core.player.StreamHubRenderersFactory
+import tv.streamhub.core.player.LiveFeedStats
+import tv.streamhub.core.player.LiveLoadControl
 import tv.streamhub.core.player.liveHlsMediaSource
 import tv.streamhub.core.remote.PlayerRemoteAction
 import tv.streamhub.core.remote.PlayerRemoteRequest
@@ -174,7 +184,7 @@ private const val LIVE_PAUSE_BUFFER_BYTES = 40 * 1024 * 1024
  * Stücke immer wieder 2-15 s auf sich warten (Empfangsmessung 25.-27.10.2026). Mit 1 s ging es sofort
  * weiter und hing beim nächsten Aussetzer gleich wieder - Stottern in Serie (77× an einem Abend).
  * Mit 8 s steht das Bild einmal etwas länger, danach fängt der Vorrat die üblichen Aussetzer ab.
- * Media3 verlangt minBufferMs >= diesem Wert.
+ * Wie lange darüber hinaus, regelt LiveLoadControl.
  */
 private const val LIVE_REBUFFER_MS = 8000
 
@@ -213,7 +223,7 @@ private fun PlaybackException.isAudioOutputError(): Boolean =
 /** Wo der Fokus gerade liegt: auf der Wurzel (LEFT/RIGHT spulen) oder in der Aktionsleiste. */
 private enum class PlayerZone { Seek, Actions }
 
-private enum class TrackMenu { Audio, Subtitles, Quality, Archive }
+private enum class TrackMenu { Audio, Subtitles, Quality, Archive, Sleep }
 
 private class TrackEntry(val label: String, val selected: Boolean, val apply: () -> Unit)
 
@@ -239,10 +249,17 @@ fun PlayerScreen(
     onZap: ((LiveChannelEntity) -> Unit)? = null,
     /** Im Qualitäts-Menü von Hand gewählt - der Aufrufer merkt sich die Variante als neuen Standard. */
     onSelectVariant: ((LiveChannelEntity) -> Unit)? = null,
-    /** Die laufende Variante spielt nicht: Wechsel auf die nächstbeste, mit Hinweistext fürs Overlay. */
-    onFailover: ((next: LiveChannelEntity, notice: String) -> Unit)? = null,
+    /**
+     * Die laufende Variante spielt nicht (oder stockt nur, dann rough = true): Wechsel auf die nächstbeste,
+     * mit Hinweistext fürs Overlay.
+     */
+    onFailover: ((next: LiveChannelEntity, notice: String, rough: Boolean) -> Unit)? = null,
     /** In dieser Sitzung bereits gescheiterte Varianten des Senders - werden beim Ausweichen übersprungen. */
     failedVariantIds: Set<Int> = emptySet(),
+    /** In dieser Sitzung verlassen, weil sie immer wieder stockten - nur noch, wenn sonst keine spielt. */
+    roughVariantIds: Set<Int> = emptySet(),
+    /** Variante gerade von Hand gewählt: dann bei Aussetzern nicht von selbst wechseln. */
+    variantPinned: Boolean = false,
     /** Andere Sender mit demselben Spiel (Start aus der Sport-Übersicht) - Ausweichziel nach den Varianten. */
     matchAlternatives: List<LiveChannelEntity> = emptyList(),
     /**
@@ -321,6 +338,8 @@ fun PlayerScreen(
      * Tasten. Derselbe Player wie im Vollbild - der Wechsel braucht keine neue Verbindung.
      */
     mini: Boolean = false,
+    /** Schlaf-Timer; null = ohne. */
+    sleep: SleepControl? = null,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -343,6 +362,8 @@ fun PlayerScreen(
         }
     }
 
+    // Direkt beim Anbieter: gesammelte und verpasste Stücke dieser Wiedergabe (siehe LiveFeed).
+    val feedStats = remember { LiveFeedStats() }
     val exoPlayer = remember {
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
@@ -355,10 +376,13 @@ fun PlayerScreen(
         // die Pause im Live-Bild möglich. In Bytes gedeckelt, siehe LIVE_PAUSE_BUFFER_BYTES.
         // Nach einem Hänger erst mit LIVE_REBUFFER_MS Vorrat weiter.
         val loadControl = if (isLive) {
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(LIVE_REBUFFER_MS, 120_000, 500, LIVE_REBUFFER_MS)
-                .setTargetBufferBytes(LIVE_PAUSE_BUFFER_BYTES)
-                .build()
+            LiveLoadControl(
+                rebufferMs = LIVE_REBUFFER_MS,
+                maxBufferMs = 120_000,
+                startMs = 500,
+                targetBufferBytes = LIVE_PAUSE_BUFFER_BYTES,
+                thinList = { feedStats.pieces.get() > 0 },
+            )
         } else {
             DefaultLoadControl.Builder().build()
         }
@@ -422,7 +446,11 @@ fun PlayerScreen(
     fun loadStream() {
         val shared = if (isLive) DispatcharrLive.urlFor(streamUrl) else null
         dispatcharrUrl = shared
-        val live = if (isLive && shared == null) liveHlsMediaSource(context, streamUrl) else null
+        val live = if (isLive && shared == null) {
+            liveHlsMediaSource(context, streamUrl, feedStats) { EventLog.log("anbieter", "„${target.title}“: $it") }
+        } else {
+            null
+        }
         when {
             shared != null -> exoPlayer.setMediaSource(dispatcharrMediaSource(context, shared, dispatcharrBytes))
             live != null -> exoPlayer.setMediaSource(live)
@@ -495,8 +523,11 @@ fun PlayerScreen(
     // Nächstbeste Variante, die in dieser Sitzung noch nicht gescheitert ist - danach (nur aus der
     // Sport-Übersicht) ein anderer Sender mit demselben Spiel. Erst wenn die Senderliste da ist,
     // sonst würde ein früher Fehler die Varianten überspringen.
-    val failoverTarget = currentGroup?.variants
-        ?.firstOrNull { it.streamId != currentStreamId && it.streamId !in failedVariantIds }
+    fun variantAfter(broken: Boolean): LiveChannelEntity? = currentGroup?.let { group ->
+        val id = nextVariant(group.variants.map { it.streamId }, currentStreamId, failedVariantIds, roughVariantIds, broken)
+        group.variants.firstOrNull { it.streamId == id }
+    }
+    val failoverTarget = variantAfter(broken = true)
         ?: matchAlternatives.takeIf { zapGroupsLoaded }
             ?.firstOrNull { it.streamId != currentStreamId && it.streamId !in failedVariantIds && currentGroup?.contains(it.streamId) != true }
     val clock by rememberClock()
@@ -507,6 +538,7 @@ fun PlayerScreen(
     val currentOnBackToLive by rememberUpdatedState(onBackToLive)
     val currentOnTimeshiftEnded by rememberUpdatedState(onTimeshiftEnded)
     val currentOnEnded by rememberUpdatedState(onEnded)
+    val currentSleep by rememberUpdatedState(sleep)
     val currentOnAudioOutputLost by rememberUpdatedState(onAudioOutputLost)
     val currentOnRestorePassthrough by rememberUpdatedState(onRestorePassthrough)
 
@@ -518,7 +550,27 @@ fun PlayerScreen(
     var showStreamInfo by remember { mutableStateOf(StreamInfoState.visible) }
     var droppedFrames by remember { mutableIntStateOf(0) }
     // Puffern/Neuverbinden dieser Wiedergabe - Empfangsmessung (Protokoll, Statusseite, Stream-Info).
-    val reception = remember { ReceptionMeter { kind, seconds -> EventLog.receptionEvent(kind, seconds, target.title) } }
+    // Häufen sich die Aussetzer direkt beim Anbieter, wechselt der Player die Variante (LaunchedEffect unten).
+    val roughPatch = remember { RoughPatch() }
+    var runsRough by remember { mutableStateOf(false) }
+    var roughReported by remember { mutableStateOf(false) }
+    val reception = remember {
+        ReceptionMeter { kind, seconds ->
+            EventLog.receptionEvent(kind, seconds, target.title)
+            if (isLive && dispatcharrUrl == null && roughPatch.onEvent(kind, seconds, SystemClock.elapsedRealtime())) runsRough = true
+        }
+    }
+    DisposableEffect(isLive) {
+        if (!isLive) return@DisposableEffect onDispose { }
+        val hdmi = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                // Beim Anmelden kommt sofort der letzte Stand - das ist keine Unterbrechung.
+                if (!isInitialStickyBroadcast) roughPatch.onDisplayReconnect(SystemClock.elapsedRealtime())
+            }
+        }
+        ContextCompat.registerReceiver(context, hdmi, IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG), ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(hdmi) }
+    }
     // Tonweg für die Stream-Info: welcher Decoder (keiner = durchgereicht) und was zum HDMI geht.
     var audioDecoderName by remember { mutableStateOf<String?>(null) }
     var audioTrackConfig by remember { mutableStateOf<AudioSink.AudioTrackConfig?>(null) }
@@ -568,7 +620,7 @@ fun PlayerScreen(
                     .joinToString(" · "),
                 displayHz = displayView.display?.mode?.refreshRate,
                 audioOutput = AudioOutput.describeOutput(audioTrackConfig, audioDecoderName, audioOutputMode),
-                reception = reception.summary(),
+                reception = listOfNotNull(reception.summary(), feedStats.summary()).joinToString(" · "),
                 providerReception = provider.takeIf { isLive && dispatcharrUrl != null },
             )
             delay(1000)
@@ -896,6 +948,12 @@ fun PlayerScreen(
             override fun onPlaybackStateChanged(state: Int) {
                 playbackState = state
                 reception.onState(state, exoPlayer.playWhenReady)
+                // Schlaf-Timer "am Ende": hier ist Schluss, keine nächste Folge mehr.
+                val sleeping = currentSleep?.takeIf { it.timer == SleepTimer.EndOfItem }
+                if (state == Player.STATE_ENDED && sleeping != null && !isLive && !isTimeshift) {
+                    sleeping.onItemEnded()
+                    return
+                }
                 if (state == Player.STATE_ENDED && onPlayNext != null) {
                     endedCountdown = NEXT_UP_COUNTDOWN_S
                 }
@@ -990,6 +1048,11 @@ fun PlayerScreen(
                     }
                 } else {
                     reception.onReconnect()
+                    // Live direkt: die neue Liste fängt von vorn an, die alte Stelle gibt es darin nicht.
+                    if (isLive && dispatcharrUrl == null) {
+                        exoPlayer.seekToDefaultPosition()
+                        behindLiveMs = 0L
+                    }
                     exoPlayer.prepare()
                 }
             }
@@ -1021,7 +1084,7 @@ fun PlayerScreen(
                 droppedFrames = droppedFrames,
                 source = when {
                     isLive && dispatcharrUrl != null -> "über Dispatcharr"
-                    isLive -> "direkt beim Anbieter"
+                    isLive -> listOfNotNull("direkt beim Anbieter", feedStats.summary()).joinToString(", ")
                     target.sourceType.startsWith("EMBY") -> "Emby"
                     else -> "beim Anbieter"
                 },
@@ -1107,9 +1170,16 @@ fun PlayerScreen(
     // "Weiterschauen" auch nach App-Kill ohne sauberes onDispose halbwegs aktuell.
     LaunchedEffect(exoPlayer) {
         var tick = 0
+        var missedSeen = 0
         while (isActive) {
             positionMs = exoPlayer.currentPosition
             durationMs = exoPlayer.duration.takeIf { it > 0 } ?: 0L
+            // Verpasste Stücke sind Sprünge im Bild - auch das sind Aussetzer, obwohl nichts stehen bleibt.
+            val missed = feedStats.missed.get()
+            if (missed > missedSeen) {
+                missedSeen = missed
+                if (roughPatch.onEvent("verpasst", 0.0, SystemClock.elapsedRealtime())) runsRough = true
+            }
             if (++tick % 10 == 0) {
                 reportProgress(positionMs, durationMs)
                 onSessionEvent?.invoke(PlayerSessionEvent.Progress, positionMs, !exoPlayer.isPlaying)
@@ -1135,13 +1205,34 @@ fun PlayerScreen(
                 val from = group?.displayName ?: ChannelGrouping.baseName(target.title)
                 val to = ChannelGrouping.baseName(next.name)
                 EventLog.log("wiedergabe", "Ausweichen: „$from“ spielt nicht, Spiel weiter auf „$to“")
-                onFailover(next, "„$from“ nicht verfügbar – weiter auf „$to“")
+                onFailover(next, "„$from“ nicht verfügbar – weiter auf „$to“", false)
                 return@LaunchedEffect
             }
             val failedLabel = currentVariant?.let { group.labelOf(it) } ?: "Variante"
             EventLog.log("wiedergabe", "Ausweichen: $failedLabel von „${group.displayName}“ spielt nicht, nehme ${group.labelOf(next)}")
-            onFailover(next, "$failedLabel nicht verfügbar – spiele ${group.labelOf(next)}")
+            onFailover(next, "$failedLabel nicht verfügbar – spiele ${group.labelOf(next)}", false)
         }
+    }
+
+    // Spielt, stockt aber ständig: andere Variante desselben Senders, sofern eine da ist, die nicht auch schon stockte.
+    LaunchedEffect(runsRough, zapGroupsLoaded) {
+        if (!runsRough || !zapGroupsLoaded || playbackFailed) return@LaunchedEffect
+        val trouble = roughPatch.describe()
+        roughPatch.clear()
+        runsRough = false
+        val group = currentGroup
+        val next = variantAfter(broken = false)
+        if (variantPinned || onFailover == null || group == null || next == null) {
+            if (!roughReported) {
+                val reason = if (variantPinned) "Variante von Hand gewählt" else "keine andere Variante"
+                EventLog.log("wiedergabe", "„${target.title}“ stockt ($trouble) - bleibe dabei, $reason")
+                roughReported = true
+            }
+            return@LaunchedEffect
+        }
+        val label = currentVariant?.let { group.labelOf(it) } ?: "Variante"
+        EventLog.log("wiedergabe", "Ausweichen: $label von „${group.displayName}“ stockt ($trouble), nehme ${group.labelOf(next)}")
+        onFailover(next, "$label stockt – weiter mit ${group.labelOf(next)}", true)
     }
 
     LaunchedEffect(shownNotice) {
@@ -1218,6 +1309,27 @@ fun PlayerScreen(
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                             if (isDown) onPlayNext?.invoke()
+                            return@onKeyEvent true
+                        }
+                    }
+                }
+                // Letzte Minute des Schlaf-Timers: OK verlängert, Zurück schaltet ihn aus - außer man ist
+                // gerade in Leiste, Menü oder Senderliste, dort gehören die Tasten der Auswahl.
+                if (sleep?.secondsLeft != null && endedCountdown == null && openMenu == null && !channelPanelOpen && focusZone == PlayerZone.Seek) {
+                    val isDown = event.type == KeyEventType.KeyDown
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_BACK -> {
+                            if (isDown) {
+                                sleep.onSet(null)
+                                shownNotice = "Schlaf-Timer ist aus"
+                            }
+                            return@onKeyEvent true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            if (isDown) {
+                                sleep.onSet(SleepTimer.inMinutes(SleepTimer.EXTEND_MIN, SystemClock.elapsedRealtime()))
+                                shownNotice = "Es geht ${SleepTimer.EXTEND_MIN} Minuten weiter"
+                            }
                             return@onKeyEvent true
                         }
                     }
@@ -1535,6 +1647,17 @@ fun PlayerScreen(
                                         onClick = { show(); onToggleFavorite() },
                                     )
                                 }
+                                if (sleep != null) {
+                                    PlayerActionButton(
+                                        iconRes = R.drawable.ic_bedtime,
+                                        label = when (val timer = sleep.timer) {
+                                            null -> "Schlaf-Timer"
+                                            SleepTimer.EndOfItem -> "Aus am Ende"
+                                            is SleepTimer.At -> "Aus in ${timer.minutesLeft(SystemClock.elapsedRealtime())} Min"
+                                        },
+                                        onClick = { show(); openMenu = TrackMenu.Sleep },
+                                    )
+                                }
                                 PlayerActionButton(
                                     iconRes = R.drawable.ic_info,
                                     label = if (showStreamInfo) "Info aus" else "Stream-Info",
@@ -1605,7 +1728,11 @@ fun PlayerScreen(
                             label = listOfNotNull(
                                 currentGroup?.labelOf(variant),
                                 videoInfo.takeIf { isCurrent },
-                                "nicht verfügbar".takeIf { variant.streamId in failedVariantIds },
+                                when (variant.streamId) {
+                                    in failedVariantIds -> "nicht verfügbar"
+                                    in roughVariantIds -> "stockte vorhin"
+                                    else -> null
+                                },
                             ).joinToString("  ·  "),
                             selected = isCurrent,
                             apply = {
@@ -1614,6 +1741,47 @@ fun PlayerScreen(
                             },
                         )
                     }
+
+                    TrackMenu.Sleep -> {
+                        fun entry(label: String, selected: Boolean, notice: String, timer: () -> SleepTimer?) = TrackEntry(label, selected) {
+                            sleep?.onSet?.invoke(timer())
+                            shownNotice = notice
+                            openMenu = null
+                            runCatching { actionsFocus.requestFocus() }
+                        }
+                        val set = sleep?.timer
+                        buildList {
+                            add(entry("Aus", selected = set == null, notice = "Schlaf-Timer ist aus") { null })
+                            SleepTimer.CHOICES_MIN.forEach { minutes ->
+                                add(
+                                    entry("In $minutes Minuten", (set as? SleepTimer.At)?.minutes == minutes, "Schaltet in $minutes Minuten ab") {
+                                        SleepTimer.inMinutes(minutes, SystemClock.elapsedRealtime())
+                                    },
+                                )
+                            }
+                            // Wer angehalten hatte, sieht die Sendung entsprechend später zu Ende.
+                            val airing = System.currentTimeMillis() - behindLiveMs
+                            val programEnd = nowPlaying?.endMillis?.takeIf { isLive && it > airing }
+                            if (programEnd != null) {
+                                val time = SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(programEnd + behindLiveMs))
+                                add(
+                                    entry("Nach dieser Sendung ($time Uhr)", set is SleepTimer.At && set.minutes == null, "Schaltet nach dieser Sendung ab") {
+                                        SleepTimer.afterProgram(programEnd, airing, SystemClock.elapsedRealtime())
+                                    },
+                                )
+                            }
+                            if (!isLive && !isTimeshift) {
+                                val item = when {
+                                    target.sourceType == "EMBY_AUDIO" -> "dieses Titels"
+                                    target.sourceType == "LIVE_ARCHIVE" -> "dieser Sendung"
+                                    target.sourceType == "VOD" -> "dieses Films"
+                                    target.sourceType == "SERIES_EPISODE" || onPlayNext != null -> "dieser Folge"
+                                    else -> "dieses Videos"
+                                }
+                                add(entry("Am Ende $item", set == SleepTimer.EndOfItem, "Schaltet am Ende $item ab") { SleepTimer.EndOfItem })
+                            }
+                        }
+                    }
                 }
                 TrackMenuPanel(
                     title = when (menu) {
@@ -1621,6 +1789,7 @@ fun PlayerScreen(
                         TrackMenu.Subtitles -> "UNTERTITEL"
                         TrackMenu.Quality -> "QUALITÄT"
                         TrackMenu.Archive -> "ARCHIV"
+                        TrackMenu.Sleep -> "ABSCHALTEN"
                     },
                     entries = entries,
                     modifier = Modifier
@@ -1663,6 +1832,39 @@ fun PlayerScreen(
                         )
                         Text(
                             text = "OK jetzt starten  ·  Zurück abbrechen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            sleep?.secondsLeft?.takeIf { endedCountdown == null }?.let { seconds ->
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = TvSafeArea.horizontal, bottom = TvSafeArea.vertical + 112.dp)
+                        .width(400.dp),
+                    shape = StreamHubShapes.chrome,
+                    colors = SurfaceDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                        Text(
+                            text = "SCHLAF-TIMER",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.12.em),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Die Wiedergabe endet in $seconds Sekunden",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        Text(
+                            text = "OK ${SleepTimer.EXTEND_MIN} Minuten länger  ·  Zurück Timer aus",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp),

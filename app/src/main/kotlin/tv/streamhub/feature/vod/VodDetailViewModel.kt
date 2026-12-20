@@ -20,7 +20,11 @@ class VodDetailViewModel(
 
     init {
         viewModelScope.launch {
-            _detail.value = repository.fetchVodDetail(item.streamId)
+            // Gescheitert: ohne Angaben weiter, statt für immer "Lädt Details…" zu zeigen.
+            val detail = repository.fetchVodDetail(item.streamId) ?: VodDetail.EMPTY
+            _detail.value = detail
+            // Plakat und Angaben sofort zeigen, eine fehlende Beschreibung nachreichen.
+            _detail.value = repository.withPlot(item.streamId, detail)
         }
     }
 

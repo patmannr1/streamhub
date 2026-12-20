@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import tv.streamhub.core.description.PlotSource
 import tv.streamhub.core.designsystem.MetaChip
 
 /** Höhe der Infoleiste - fest, damit das Raster darunter beim Wechsel nicht springt. */
@@ -29,6 +31,8 @@ fun CatalogInfoPanel(
     plot: String?,
     loading: Boolean,
     modifier: Modifier = Modifier,
+    /** Gesetzt, wenn [plot] nicht vom Anbieter stammt. */
+    plotSource: PlotSource? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth().height(CATALOG_INFO_HEIGHT)) {
         if (title == null) {
@@ -51,6 +55,15 @@ fun CatalogInfoPanel(
                 modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
             )
             meta.take(4).forEach { MetaChip(text = it) }
+            if (plotSource != null) {
+                Text(
+                    text = plotSource.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
         }
         Text(
             text = plot ?: if (loading) "Lädt Beschreibung…" else "Keine Beschreibung vorhanden.",

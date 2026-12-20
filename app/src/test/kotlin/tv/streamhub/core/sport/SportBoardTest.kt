@@ -72,6 +72,10 @@ class SportBoardTest {
         assertNull(EpgMatchParser.parse("Fußball: Heimspiel - Austria Salzburg"))
         assertNull(EpgMatchParser.parse("Heimspiel - Der Fussball-Talk"))
         assertNull(EpgMatchParser.parse("Live Admiral BL: Analyse"))
+        // Vorschau-Sendung - "Spoiler Alert" spielt nicht gegen "Die KI-Vorschau".
+        assertNull(EpgMatchParser.parse("Fußball: Spoiler Alert – Die KI-Vorschau"))
+        assertNull(EpgMatchParser.parse("Live BL: Spoiler Alert - Die KI-Vorschau, 14. Spieltag"))
+        assertTrue(EpgMatchParser.pairs("Fußball: Spoiler Alert – Die KI-Vorschau").isEmpty())
     }
 
     @Test

@@ -2,8 +2,8 @@ package tv.streamhub.feature.setup
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -28,10 +28,13 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import tv.streamhub.core.designsystem.StreamHubButtons
 import tv.streamhub.core.designsystem.StreamHubTextField
+import tv.streamhub.feature.phone.PhonePanel
+import tv.streamhub.feature.phone.rememberPhoneLink
 
 /**
  * Einrichten: erst die Wahl, welche Quelle (IPTV-Anbieter und/oder Medienserver), dann deren
  * Zugangsdaten. Keine Quelle ist Pflicht - wer nur Filme auf dem NAS hat, braucht keinen Anbieter.
+ * Daneben steht immer ein QR-Code: damit lässt sich alles auch bequem am Handy eintippen.
  *
  * [initialSource]: direkt diese Quelle (aus den Einstellungen "später hinzufügen"); null = Auswahl.
  * [onCancel]: Zurück verlässt die Einrichtung (null beim ersten Start - dann beendet Zurück die App).
@@ -64,7 +67,15 @@ fun SetupScreen(
         onCancel?.invoke()
     }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val phonePages = viewModel.phonePages
+    LaunchedEffect(source) { phonePages.preselected = source }
+    val phoneLink = rememberPhoneLink(phonePages)
+
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(56.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(
             modifier = Modifier.width(520.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -75,13 +86,25 @@ fun SetupScreen(
                 color = MaterialTheme.colorScheme.primary,
             )
             when (source) {
-                null -> SourceChoice(onPick = { source = it })
+                null -> SourceChoice(
+                    onPick = {
+                        // Ein Fehler von der Eingabe am Handy gehört nicht über ein frisches Formular.
+                        viewModel.reset()
+                        source = it
+                    },
+                )
                 SetupSource.IPTV -> IptvForm(viewModel, uiState)
                 SetupSource.PLAYLIST -> PlaylistForm(viewModel, uiState)
                 SetupSource.SHARE -> ShareForm(viewModel, uiState)
                 SetupSource.MEDIA_SERVER -> MediaServerForm(viewModel, uiState)
             }
         }
+        PhonePanel(
+            link = phoneLink,
+            title = "Lieber am Handy tippen?",
+            hint = "Mit der Handykamera scannen und die Zugangsdaten dort eingeben. Das Handy muss im selben WLAN sein.",
+            connectedText = if (uiState is SetupUiState.Loading) "Zugangsdaten werden geprüft…" else "Handy verbunden – weiter geht es dort.",
+        )
     }
 }
 

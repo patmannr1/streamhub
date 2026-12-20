@@ -111,8 +111,17 @@ class SeriesViewModel(
     fun loadInfo(seriesId: Int) {
         if (!infoRequested.add(seriesId)) return
         viewModelScope.launch {
-            val detail = repository.fetchSeriesDetail(seriesId)
-            if (detail == null) infoRequested.remove(seriesId) else _info.update { it + (seriesId to detail) }
+            val detail = _info.value[seriesId] ?: repository.fetchSeriesDetail(seriesId)
+            if (detail == null) {
+                infoRequested.remove(seriesId)
+            } else {
+                _info.update { it + (seriesId to detail) }
+                // Fehlt der Text beim Anbieter, kommt er gleich hinterher.
+                val described = repository.withPlot(seriesId, detail)
+                if (described != detail) _info.update { it + (seriesId to described) }
+                // Vielleicht war die Quelle nur gerade nicht erreichbar: beim nächsten Mal wieder versuchen.
+                if (described.plot == null) infoRequested.remove(seriesId)
+            }
         }
     }
 

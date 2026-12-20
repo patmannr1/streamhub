@@ -49,6 +49,7 @@ fun VodDetailScreen(
         plot = detail?.plot,
         isLoading = detail == null,
         credits = detail?.let(::creditsLine),
+        plotSource = detail?.plotSource,
     ) { primaryFocus ->
         HeroActionButton(
             text = if (resumePositionMs > 0) "Fortsetzen ab ${formatPlaybackTime(resumePositionMs)}" else "Abspielen",

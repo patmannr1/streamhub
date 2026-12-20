@@ -17,7 +17,10 @@ Jede Quelle ist freiwillig; die App zeigt nur die Bereiche, für die etwas einge
 1. Auf dem Fernsehgerät die Installation aus unbekannten Quellen erlauben (z. B. für die App
    „Downloader“ oder den Dateimanager).
 2. Die neueste `StreamHub-<version>.apk` unter **Releases** laden und installieren.
-3. Beim ersten Start die gewünschten Quellen einrichten.
+3. Beim ersten Start die gewünschten Quellen einrichten. Am bequemsten geht das mit dem Handy: den
+   QR-Code am Fernseher scannen und die Zugangsdaten dort eintippen. Die Eingabeseite kommt vom
+   Fernseher selbst, gibt es nur, solange der Code zu sehen ist, und verlässt das Heimnetz nicht;
+   innerhalb des WLANs ist sie unverschlüsselt (http).
 
 Updates bietet die App beim Start an, oder in den Einstellungen über „Nach Update suchen“.
 
@@ -33,6 +36,13 @@ SDK eintragen (`sdk.dir=…`), dann:
 Die APK liegt danach unter `app/build/outputs/apk/oeffentlich/release/`. Ohne eigenen
 Release-Schlüssel (siehe unten) ist sie mit dem Debug-Schlüssel signiert - zum Ausprobieren gut,
 zum Weitergeben nicht.
+
+Fehlende Film- und Serienbeschreibungen holt die App aus der deutschen
+[Wikipedia](https://de.wikipedia.org), bei Serien notfalls auf Englisch von
+[TVmaze](https://www.tvmaze.com). Beides geht ohne Konto und Schlüssel, die Texte stehen unter
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.de). Die App stellt sich dort mit
+der Projektseite aus `streamhub.githubRepo` (`gradle.properties`) vor - wer eine eigene Ausgabe baut,
+trägt da die eigene ein.
 
 ## Für Betreuer
 

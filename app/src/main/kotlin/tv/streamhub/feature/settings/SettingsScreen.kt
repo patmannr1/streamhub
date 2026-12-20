@@ -88,6 +88,7 @@ fun SettingsScreen(
     onAddIptv: () -> Unit = {},
     /** Medienserver nachträglich einrichten. */
     onAddMediaServer: () -> Unit = {},
+    onReportProblem: () -> Unit = {},
     /** Festliche Deko sofort zeigen, auch außerhalb der Festtage. */
     onPreviewFestival: (Festival, FestiveStyle) -> Unit = { _, _ -> },
     /** Apps dieses Geräts für die Streaming-Leiste; null = noch nicht gelesen. */
@@ -227,6 +228,26 @@ fun SettingsScreen(
                 ) { Text(text = "Bildschirmschoner") }
             }
         }
+        Button(
+            onClick = { viewModel.setExternalPlots(!appSettings.externalPlots) },
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+        ) {
+            Text(text = if (appSettings.externalPlots) "Fehlende Beschreibungen: ergänzen" else "Fehlende Beschreibungen: leer lassen")
+        }
+        Text(
+            text = "Hat dein Anbieter zu einem Film oder einer Serie keinen Text, holt StreamHub ihn aus der deutschen Wikipedia, " +
+                "bei Serien notfalls auf Englisch von TVmaze. Übermittelt werden nur Titel und Jahr.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+        Text(
+            text = "Texte von Wikipedia und TVmaze: Auszüge, Lizenz CC BY-SA 4.0 (creativecommons.org/licenses/by-sa/4.0)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
 
         Text(
             text = "Startseite",
@@ -471,6 +492,23 @@ fun SettingsScreen(
         }
 
         Text(
+            text = "Problem melden",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            text = "Etwas geht nicht oder die App ist abgestürzt? Hier gibt es einen fertigen Bericht fürs Handy, ohne Zugangsdaten. " +
+                "Verschickt wird nichts von allein.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+        Button(onClick = onReportProblem, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+            Text(text = "Bericht aufs Handy holen")
+        }
+
+        Text(
             text = "App",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary,
@@ -654,7 +692,7 @@ private fun describe(state: SyncState): String {
     }
 }
 
-private fun describeEpg(state: EpgImportState): String {
+internal fun describeEpg(state: EpgImportState): String {
     val stamp = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
     return when (state) {
         EpgImportState.Never -> "Noch nicht geladen - passiert automatisch kurz nach dem Start."
@@ -749,7 +787,7 @@ private fun StatusSection(statusProvider: suspend () -> StatusReport, audioOutpu
  * Hauptthread und nie mitten in einer HDMI-Umschaltung - auf dem Fire TV blockiert dann jeder
  * Display-Aufruf ~6,6 s (siehe DisplayModeSwitcher). Während der Wiedergabe gibt es die Seite nicht.
  */
-private suspend fun deviceStatusLines(context: Context, display: Display?, audioOutput: AudioOutputMode): List<StatusLine> {
+internal suspend fun deviceStatusLines(context: Context, display: Display?, audioOutput: AudioOutputMode): List<StatusLine> {
     val sinceSwitch = SystemClock.elapsedRealtime() - DisplayModeSwitcher.lastRequestAt
     if (DisplayModeSwitcher.lastRequestAt > 0 && sinceSwitch < DisplayModeSwitcher.SETTLE_MS) {
         delay(DisplayModeSwitcher.SETTLE_MS - sinceSwitch)

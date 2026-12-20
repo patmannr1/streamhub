@@ -39,6 +39,7 @@ import tv.streamhub.core.designsystem.MenuAction
 import tv.streamhub.core.designsystem.ProgressBar
 import tv.streamhub.core.designsystem.rememberDetailTint
 import tv.streamhub.core.designsystem.watchedActions
+import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.repository.SeriesUpdates
 import tv.streamhub.core.designsystem.SectionTitle
 import tv.streamhub.core.designsystem.StreamHubFocus
@@ -102,7 +103,8 @@ fun SeriesDetailScreen(
                 detail?.releaseDate?.take(4),
             ) + splitGenres(detail?.genre),
             rating = formatRating(viewModel.series.rating),
-            plot = detail?.plot ?: viewModel.series.plot,
+            plot = detail?.plot ?: usablePlot(viewModel.series.plot),
+            plotSource = detail?.plotSource,
             isLoading = false,
         ) {
             if (next != null) {

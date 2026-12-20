@@ -30,6 +30,8 @@ class SeriesDetailViewModel(
             val detail = repository.fetchSeriesDetail(series.seriesId)
             if (detail != null) _freshEpisodeIds.value = seriesUpdates.openSeries(series.seriesId, detail)
             _detail.value = detail
+            // Erst die Folgen zeigen, dann eine fehlende Beschreibung nachreichen.
+            if (detail != null) _detail.value = repository.withPlot(series.seriesId, detail)
         }
     }
 

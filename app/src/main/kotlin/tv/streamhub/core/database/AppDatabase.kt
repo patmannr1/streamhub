@@ -23,8 +23,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReminderEntity::class,
         ListPrefEntity::class,
         EpgProgramEntity::class,
+        ExternalPlotEntity::class,
     ],
-    version = 14,
+    version = 16,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -38,6 +39,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun reminderDao(): ReminderDao
     abstract fun listPrefDao(): ListPrefDao
     abstract fun epgDao(): EpgDao
+    abstract fun externalPlotDao(): ExternalPlotDao
 
     companion object {
         /**
@@ -171,13 +173,30 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v14 → v15: Beschreibungen aus fremden Quellen, für Titel ohne Text vom Anbieter. */
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `external_plots` (`key` TEXT NOT NULL, `plot` TEXT, " +
+                        "`fetchedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+                )
+            }
+        }
+
+        /** v15 → v16: zu jeder Beschreibung die Fundstelle, weil die Quelle genannt werden muss. */
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `external_plots` ADD COLUMN `source` TEXT")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "streamhub.db")
                 // Seit M6.6 enthält watch_history echten Wiedergabefortschritt - ab jetzt echte
                 // Migrationen statt destruktivem Fallback. Nur ein Downgrade (älteres APK zurück-
                 // spielen) darf die DB noch verwerfen; ein vergessener Migrationspfad crasht laut,
                 // statt den Verlauf stillschweigend zu löschen.
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                 .fallbackToDestructiveMigrationOnDowngrade()
                 .build()
     }

@@ -49,6 +49,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import tv.streamhub.core.description.PlotSource
 import tv.streamhub.core.designsystem.HeroScrim
 import tv.streamhub.core.designsystem.MetaChip
 import tv.streamhub.core.designsystem.StreamHubButtons
@@ -88,6 +89,8 @@ fun DetailHero(
     tint: Color = rememberDetailTint(posterUrl),
     /** Kleine Zeile unter der Beschreibung, etwa "Regie: … · Mit: …". */
     credits: String? = null,
+    /** Gesetzt, wenn [plot] nicht vom Anbieter stammt. */
+    plotSource: PlotSource? = null,
     actions: @Composable RowScope.(primaryFocus: FocusRequester) -> Unit,
 ) {
     val primaryFocus = remember { FocusRequester() }
@@ -233,7 +236,7 @@ fun DetailHero(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "OK · ganze Beschreibung",
+                                text = listOfNotNull("OK · ganze Beschreibung", plotSource?.label).joinToString("  ·  "),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(top = 4.dp),
@@ -244,6 +247,7 @@ fun DetailHero(
                         FullPlotDialog(
                             title = title,
                             plot = plot,
+                            credit = plotSource?.credit,
                             onClose = {
                                 showFullPlot = false
                                 runCatching { plotFocus.requestFocus() }
@@ -280,7 +284,7 @@ fun DetailHero(
  * [onClose]. Hoch/Runter scrollt lange Texte, OK schließt.
  */
 @Composable
-private fun FullPlotDialog(title: String, plot: String, onClose: () -> Unit) {
+private fun FullPlotDialog(title: String, plot: String, credit: String?, onClose: () -> Unit) {
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
@@ -336,6 +340,14 @@ private fun FullPlotDialog(title: String, plot: String, onClose: () -> Unit) {
                         .padding(top = 14.dp)
                         .verticalScroll(scrollState),
                 )
+                if (credit != null) {
+                    Text(
+                        text = credit,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 14.dp),
+                    )
+                }
                 Text(
                     text = "▲▼ Scrollen  ·  OK schließen",
                     style = MaterialTheme.typography.labelSmall,

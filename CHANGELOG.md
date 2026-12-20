@@ -5,6 +5,16 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.20
+
+- Einrichten mit dem Handy: QR-Code am Fernseher scannen und die Zugangsdaten bequem am Handy eintippen. Geht beim ersten Start und später in den Einstellungen, das Handy muss im selben WLAN sein
+- Schlaf-Timer im Player: Wiedergabe nach 30, 60 oder 90 Minuten beenden, nach der laufenden Sendung oder am Ende von Film und Folge. Eine Minute vorher kommt ein Hinweis, OK verlängert
+- Problem melden (Einstellungen): fertiger Bericht fürs Handy, ohne Zugangsdaten, Adressen und Titel. Verschickt wird nichts von allein
+- Live TV hält seltener an: Zeigt der Anbieter immer nur das jüngste Stück der Sendung, sammelt StreamHub die Stücke jetzt selbst und fragt im passenden Takt nach. Verpasst es doch eins, springt das Bild kurz, statt neu zu verbinden
+- Stockt ein Sender ständig, wechselt der Player von selbst auf eine andere Variante (zum Beispiel HD statt FHD). Eine von Hand gewählte Variante bleibt
+- Beschreibungen zu Filmen und Serien: Was der Anbieter mitschickt, kommt jetzt immer an - bisher gingen Texte verloren, wenn eine andere Angabe ungewöhnlich geliefert wurde. Fehlt der Text ganz, holt ihn StreamHub aus der deutschen Wikipedia, bei Serien notfalls auf Englisch von TVmaze; die Quelle steht dabei. Abschaltbar in den Einstellungen, übermittelt werden nur Titel und Jahr
+- Sport: Vorschau-Sendungen werden nicht mehr als Spiel angezeigt
+
 ## 0.9.19
 
 - Startseite: Leiste mit deinen Streaming-Apps direkt unter dem großen Bild – Netflix, Prime Video, Disney+, Paramount+ und viele mehr, je nachdem, was auf dem Gerät installiert ist

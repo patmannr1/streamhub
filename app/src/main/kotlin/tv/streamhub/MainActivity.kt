@@ -57,9 +57,12 @@ import tv.streamhub.core.diagnostics.EventLog
 import tv.streamhub.core.epg.EpgImportWorker
 import tv.streamhub.core.epg.EpgImporter
 import tv.streamhub.core.livetv.ChannelGrouping
+import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.player.DispatcharrLive
 import tv.streamhub.core.player.DisplayModeSwitcher
 import tv.streamhub.core.player.FrameRateMemory
+import tv.streamhub.core.player.SleepControl
+import tv.streamhub.core.player.SleepTimer
 import tv.streamhub.core.remote.OpenTarget
 import tv.streamhub.core.remote.OtherDevicePlayback
 import tv.streamhub.core.remote.PlaybackAction
@@ -158,7 +161,10 @@ import tv.streamhub.feature.series.SeriesListScreen
 import tv.streamhub.feature.series.SeriesViewModel
 import tv.streamhub.feature.settings.StatusLine
 import tv.streamhub.feature.settings.StatusReport
+import tv.streamhub.feature.report.ReportScreen
+import tv.streamhub.feature.report.buildProblemReport
 import tv.streamhub.feature.setup.SetupScreen
+import tv.streamhub.feature.setup.SetupSource
 import tv.streamhub.feature.setup.SetupViewModel
 import tv.streamhub.feature.vod.VodDetailScreen
 import tv.streamhub.feature.vod.VodDetailViewModel
@@ -287,8 +293,8 @@ private const val SYNC_INTERVAL_MS = 5L * 60 * 1000
 /** Einfache Screen-State-Maschine statt Navigation-Compose (bei der aktuellen Screen-Zahl noch übersichtlich genug). */
 private sealed interface Screen {
     data object Setup : Screen
-    /** IPTV-Anbieter nachträglich einrichten (aus den Einstellungen; Zurück führt wieder dorthin). */
-    data object AddIptv : Screen
+    /** Quelle nachträglich einrichten (aus den Einstellungen; Zurück führt wieder dorthin). null = erst auswählen. */
+    data class AddSource(val source: SetupSource? = null) : Screen
     data object Home : Screen
     data object LiveTv : Screen
     data object Vod : Screen
@@ -309,6 +315,7 @@ private sealed interface Screen {
     /** initialQuery: per Sprachbefehl geöffnet - der Begriff steht dann schon im Suchfeld. */
     data class Search(val returnTo: Screen, val initialQuery: String? = null) : Screen
     data object Settings : Screen
+    data object ProblemReport : Screen
     data class EpgGuide(
         val categoryId: String,
         val channels: List<LiveChannelEntity>,
@@ -327,6 +334,10 @@ private sealed interface Screen {
         val queueIndex: Int = 0,
         /** Varianten des laufenden Senders, die in dieser Sitzung nicht spielten - kein zweiter Versuch beim Ausweichen. */
         val failedVariantIds: Set<Int> = emptySet(),
+        /** Varianten, die nur stockten - der Player kommt erst auf sie zurück, wenn sonst keine spielt. */
+        val roughVariantIds: Set<Int> = emptySet(),
+        /** Laufende Variante im Qualitäts-Menü gewählt: bei Aussetzern nicht von selbst wechseln. */
+        val variantPinned: Boolean = false,
         /** Einmaliger Hinweis im Player nach automatischem Variantenwechsel. */
         val notice: String? = null,
         /** So oft wurde der Player schon neu gebaut, weil der Ton wegbrach (onAudioOutputLost). */
@@ -436,6 +447,37 @@ private fun AppRoot(
             delay(QUEUE_POLL_PLAYING_MS)
             remoteControl.pollQueue()
         }
+    }
+    // Schlaf-Timer: gilt für die Wiedergabe insgesamt, also über Senderwechsel und Folgen hinweg.
+    var sleepTimer by remember { mutableStateOf<SleepTimer?>(null) }
+    var sleepSecondsLeft by remember { mutableStateOf<Int?>(null) }
+    fun stopForSleep() {
+        EventLog.log("schlaf-timer", "Wiedergabe beendet")
+        sleepTimer = null
+        miniPlayer = null
+        (screen as? Screen.Player)?.let { screen = playerBackTarget(it) }
+    }
+    LaunchedEffect(sleepTimer) {
+        sleepSecondsLeft = null
+        val timer = sleepTimer as? SleepTimer.At ?: return@LaunchedEffect
+        while (true) {
+            when (val phase = timer.phase(SystemClock.elapsedRealtime())) {
+                is SleepTimer.Phase.Waiting -> delay(phase.checkInMs)
+                is SleepTimer.Phase.Warning -> {
+                    sleepSecondsLeft = phase.seconds
+                    delay(SLEEP_COUNTDOWN_STEP_MS)
+                }
+                SleepTimer.Phase.Due -> return@LaunchedEffect stopForSleep()
+                SleepTimer.Phase.Missed -> {
+                    sleepTimer = null
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+    // "Am Ende des Films" meint diesen Film - wer ihn vorher verlässt, hat es sich anders überlegt.
+    LaunchedEffect(playbackActive) {
+        if (!playbackActive && sleepTimer == SleepTimer.EndOfItem) sleepTimer = null
     }
     val storedCredentials by credentialsStore.xtreamCredentials.collectAsState(initial = null)
     // Nur ein Medienserver eingerichtet (kein IPTV-Anbieter): dann führt dessen Anmeldung aus der
@@ -611,7 +653,7 @@ private fun AppRoot(
     // Ohne diesen Handler beendet System-Zurück die ganze App (die Screen-State-Maschine hat
     // keinen Back-Stack) - stattdessen zurück zum Bereich darüber. Nur auf der Startseite selbst
     // bleibt Zurück unbehandelt und verlässt die App, wie man es erwartet.
-    BackHandler(enabled = screen !is Screen.Home && screen !is Screen.Setup && screen !is Screen.AddIptv) {
+    BackHandler(enabled = screen !is Screen.Home && screen !is Screen.Setup && screen !is Screen.AddSource) {
         screen = when (val current = screen) {
             is Screen.Player -> playerBackTarget(current).also { target ->
                 // Live zurück in Senderübersicht/Programmführer: der Sender läuft klein weiter.
@@ -621,6 +663,7 @@ private fun AppRoot(
             }
             is Screen.EpgGuide -> Screen.LiveTv
             is Screen.Settings -> Screen.Home
+            is Screen.ProblemReport -> Screen.Settings
             is Screen.SeriesDetail -> current.returnTo
             is Screen.VodDetail -> current.returnTo
             is Screen.PhotoViewer -> Screen.MyMedia
@@ -1613,6 +1656,8 @@ private fun AppRoot(
                     }
                 },
                 failedVariantIds = current.failedVariantIds,
+                roughVariantIds = current.roughVariantIds,
+                variantPinned = current.variantPinned,
                 matchAlternatives = current.matchAlternatives,
                 notice = current.notice,
                 archiveSourcesProvider = { channels -> repository.archiveSourcesFor(channels) },
@@ -1635,6 +1680,8 @@ private fun AppRoot(
                                 target = liveWatchTarget(channel, url),
                                 resumePositionMs = 0L,
                                 failedVariantIds = emptySet(),
+                                roughVariantIds = emptySet(),
+                                variantPinned = true,
                                 notice = null,
                             )
                         }
@@ -1642,14 +1689,16 @@ private fun AppRoot(
                 },
                 // Automatisches Ausweichen ändert den Standard NICHT - morgen kann die beste Variante
                 // wieder laufen.
-                onFailover = { next, notice ->
+                onFailover = { next, notice, rough ->
                     repository.buildStreamUrl(next.streamId)?.let { url ->
                         show(
                             current.copy(
                                 streamUrl = url,
                                 target = liveWatchTarget(next, url),
                                 resumePositionMs = 0L,
-                                failedVariantIds = current.failedVariantIds + listOfNotNull(liveStreamId),
+                                failedVariantIds = if (rough) current.failedVariantIds else current.failedVariantIds + listOfNotNull(liveStreamId),
+                                roughVariantIds = if (rough) current.roughVariantIds + listOfNotNull(liveStreamId) else current.roughVariantIds,
+                                variantPinned = false,
                                 notice = notice,
                             ),
                         )
@@ -1670,6 +1719,7 @@ private fun AppRoot(
                 },
                 remoteRequests = playerRemote,
                 mini = mini,
+                sleep = SleepControl(sleepTimer, sleepSecondsLeft, onSet = { sleepTimer = it }, onItemEnded = ::stopForSleep),
                 onFrameRate = { fps ->
                     frameRates.put(current.target, fps)
                     if (appSettings.matchFrameRate) displayModes.matchFrameRate(fps)
@@ -1771,9 +1821,9 @@ private fun AppRoot(
                 channelReloadRunning = channelReloadRunning,
                 onReloadChannels = ::reloadChannels,
                 statusProvider = { buildStatusReport(repository, embyRepository, remoteControl, syncSettingsStore) },
-                onAddIptv = { screen = Screen.AddIptv },
-                // Die Emby-Anmeldung steckt schon in "Meine Medien" (erscheint ohne Server dort).
-                onAddMediaServer = { screen = Screen.MyMedia },
+                onAddIptv = { screen = Screen.AddSource() },
+                onAddMediaServer = { screen = Screen.AddSource(SetupSource.MEDIA_SERVER) },
+                onReportProblem = { screen = Screen.ProblemReport },
                 installedApps = deviceApps,
                 onPreviewFestival = { festival, style ->
                     val preview = FestiveMoment.preview(festival)
@@ -1788,6 +1838,16 @@ private fun AppRoot(
             )
         }
 
+        is Screen.ProblemReport -> {
+            val epgState by epgImporter.state.collectAsState()
+            ReportScreen(
+                reportProvider = { context, display ->
+                    buildProblemReport(context, display, appSettings, repository, credentialsStore, syncSettingsStore, epgState)
+                },
+                onClose = { screen = Screen.Settings },
+            )
+        }
+
         is Screen.Setup -> {
             val viewModel: SetupViewModel = viewModel(
                 factory = viewModelFactory { SetupViewModel(repository, embyRepository, credentialsStore) },
@@ -1795,23 +1855,26 @@ private fun AppRoot(
             SetupScreen(viewModel = viewModel, onLoginSuccess = { screen = Screen.Home })
         }
 
-        is Screen.AddIptv -> {
+        is Screen.AddSource -> {
             // Eigener Schlüssel: das ViewModel der Ersteinrichtung könnte noch "Erfolg" melden.
             val viewModel: SetupViewModel = viewModel(
-                key = "add_iptv",
+                key = "add_source",
                 factory = viewModelFactory { SetupViewModel(repository, embyRepository, credentialsStore) },
             )
             SetupScreen(
                 viewModel = viewModel,
+                initialSource = current.source,
                 onCancel = { screen = Screen.Settings },
-                onLoginSuccess = {
+                onLoginSuccess = { source ->
                     // Die Anmeldung hat den Anbieter schon verbunden: Sender, Filme, Serien und
                     // Programm gleich holen, sonst blieben Startseite und Kopfzeile bis zum
                     // nächsten Start leer.
-                    reloadChannels()
-                    coroutineScope.launch {
-                        repository.syncVodCatalog()
-                        repository.syncSeriesCatalog()
+                    if (source == SetupSource.IPTV || source == SetupSource.PLAYLIST) {
+                        reloadChannels()
+                        coroutineScope.launch {
+                            repository.syncVodCatalog()
+                            repository.syncSeriesCatalog()
+                        }
                     }
                     screen = Screen.Home
                 },
@@ -2489,9 +2552,11 @@ private fun AppRoot(
     }
 
     // Bildschirmschoner: in den Menüs nach N Minuten ohne Tastendruck. Nicht, wenn etwas spielt (auch
-    // nicht klein), nicht beim Einrichten und nicht in der Fotoansicht (Diashow ohne Tastendruck).
+    // nicht klein), nicht beim Einrichten oder Melden am Handy (da drückt niemand eine Taste) und nicht in
+    // der Fotoansicht (Diashow ohne Tastendruck).
     val saverMinutes = appSettings.screensaverMinutes
-    val saverAllowed = saverMinutes > 0 && !playbackActive && screen !is Screen.Setup && screen !is Screen.PhotoViewer
+    val saverAllowed = saverMinutes > 0 && !playbackActive && screen !is Screen.Setup && screen !is Screen.AddSource &&
+        screen !is Screen.ProblemReport && screen !is Screen.PhotoViewer
     LaunchedEffect(saverAllowed, saverMinutes) {
         if (!saverAllowed) {
             screensaverVisible.value = false
@@ -2583,6 +2648,9 @@ private val AUDIO_RESTART_DELAYS_MS = longArrayOf(1_500L, 3_000L, 5_000L)
  */
 private const val HDMI_SETTLE_MS = 2_500L
 
+/** Öfter als jede Sekunde, damit der Countdown des Schlaf-Timers keine Zahl überspringt. */
+private const val SLEEP_COUNTDOWN_STEP_MS = 500L
+
 /**
  * Seiten für den Bildschirmschoner: neue Filme und Serien gemischt. Hintergrund, Handlung und Angaben
  * kommen erst, wenn eine Seite dran ist (ein Abruf alle 12 s, keine Stream-Verbindung).
@@ -2590,15 +2658,15 @@ private const val HDMI_SETTLE_MS = 2_500L
 private suspend fun buildScreensaverSlides(repository: XtreamRepository): List<ScreensaverSlide> {
     val movies = repository.observeRecentlyAddedVod(30).first().map { item ->
         ScreensaverSlide(item.name, item.streamIcon, "Neu: Film") {
-            repository.fetchVodDetail(item.streamId)?.let { d ->
-                ScreensaverDetail(d.backdropUrl, d.plot, listOfNotNull(d.releaseDate?.take(4)) + splitGenres(d.genre, max = 2) + listOfNotNull(d.duration))
+            repository.fetchVodDetail(item.streamId)?.let { repository.withPlot(item.streamId, it) }?.let { d ->
+                ScreensaverDetail(d.backdropUrl, d.plot, listOfNotNull(d.releaseDate?.take(4)) + splitGenres(d.genre, max = 2) + listOfNotNull(d.duration), d.plotSource)
             }
         }
     }
     val series = repository.observeRecentlyAddedSeries(20).first().map { item ->
         ScreensaverSlide(item.name, item.cover, "Neu: Serie") {
-            val d = repository.fetchSeriesDetail(item.seriesId)
-            ScreensaverDetail(d?.backdropUrl, item.plot ?: d?.plot, listOfNotNull(d?.releaseDate?.take(4)) + splitGenres(d?.genre, max = 2))
+            val d = repository.fetchSeriesDetail(item.seriesId)?.let { repository.withPlot(item.seriesId, it) }
+            ScreensaverDetail(d?.backdropUrl, d?.plot ?: usablePlot(item.plot), listOfNotNull(d?.releaseDate?.take(4)) + splitGenres(d?.genre, max = 2), d?.plotSource)
         }
     }
     return (movies + series).filter { !it.posterUrl.isNullOrBlank() }.shuffled()
@@ -2744,7 +2812,7 @@ private val SEARCH_STOPWORDS = setOf("der", "die", "das", "und", "the", "and", "
 
 /** Für den Status: wo die App gerade steht. */
 private fun remoteViewName(screen: Screen): String = when (screen) {
-    Screen.Setup, Screen.AddIptv -> "einrichtung"
+    Screen.Setup, is Screen.AddSource -> "einrichtung"
     Screen.Home -> "start"
     Screen.LiveTv -> "sender"
     Screen.Vod -> "filme"
@@ -2758,7 +2826,7 @@ private fun remoteViewName(screen: Screen): String = when (screen) {
     is Screen.EmbySeriesDetail -> "serie"
     is Screen.PhotoViewer -> "fotos"
     is Screen.Search -> "suche"
-    Screen.Settings -> "einstellungen"
+    Screen.Settings, Screen.ProblemReport -> "einstellungen"
     is Screen.EpgGuide -> "programm"
     is Screen.Player -> "wiedergabe"
 }

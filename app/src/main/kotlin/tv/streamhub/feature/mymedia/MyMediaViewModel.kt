@@ -15,6 +15,7 @@ import tv.streamhub.feature.common.GridPosition
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -77,12 +78,12 @@ class MyMediaViewModel(
 
     init {
         viewModelScope.launch {
-            val creds = credentialsStore.embyCredentials.first()
-            if (creds == null) {
-                _uiState.value = MyMediaUiState.NeedsSetup
-            } else {
-                loginAndLoadLibraries(creds.serverUrl, creds.username, creds.password, persist = false)
-            }
+            val stored = credentialsStore.embyCredentials.first()
+            if (stored == null) _uiState.value = MyMediaUiState.NeedsSetup
+            // Noch kein Server: hier warten, bis einer eingerichtet ist - das geht auch in den Einstellungen.
+            val creds = stored ?: credentialsStore.embyCredentials.filterNotNull().first()
+            val setUpHere = stored == null && _uiState.value !is MyMediaUiState.NeedsSetup && _uiState.value !is MyMediaUiState.Error
+            if (!setUpHere) loginAndLoadLibraries(creds.serverUrl, creds.username, creds.password, persist = false)
         }
     }
 

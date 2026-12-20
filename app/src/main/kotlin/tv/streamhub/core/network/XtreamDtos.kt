@@ -2,9 +2,14 @@ package tv.streamhub.core.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.contentOrNull
 
 /**
@@ -91,28 +96,10 @@ data class XtreamVodStreamDto(
     val added: JsonPrimitive? = null,
 )
 
+/** [info] als JsonElement: gelesen wird es über [xtreamInfo], siehe dort. */
 @Serializable
 data class XtreamVodInfoResponse(
-    val info: XtreamVodInfoDto? = null,
-)
-
-/** plot/description sind bei get_vod_info (anders als beim EPG) bereits Klartext, nicht base64. */
-@Serializable
-data class XtreamVodInfoDto(
-    val plot: String? = null,
-    val description: String? = null,
-    @SerialName("cover_big") val coverBig: String? = null,
-    @SerialName("movie_image") val movieImage: String? = null,
-    @SerialName("backdrop_path") val backdropPath: List<String> = emptyList(),
-    val genre: String? = null,
-    val releasedate: String? = null,
-    val duration: String? = null,
-    @SerialName("youtube_trailer") val youtubeTrailer: String? = null,
-    // Als JsonElement: je nach Panel Text, Liste oder ganz fehlend - ein falscher Typ darf nicht die
-    // ganze Antwort (und damit die Beschreibung) kosten. Lesen über textOrNull().
-    val director: JsonElement? = null,
-    val cast: JsonElement? = null,
-    val actors: JsonElement? = null,
+    val info: JsonElement? = null,
 )
 
 @Serializable
@@ -143,33 +130,70 @@ fun JsonElement?.textOrNull(): String? = when (this) {
     else -> null
 }?.trim()?.takeIf { it.isNotEmpty() }
 
+/**
+ * Der "info"-Block aus get_vod_info und get_series_info. Jedes Feld wird einzeln gelesen: Panels
+ * liefern dasselbe mal als Text, mal als Liste oder Zahl und für Titel ohne Angaben [] statt {}.
+ * Als festes Datenmodell verwarf ein einziger falscher Typ (backdrop_path als Text, genre als Liste)
+ * die ganze Antwort samt Beschreibung.
+ */
+class XtreamInfo internal constructor(private val fields: JsonObject) {
+
+    /** Inhalt des ersten Feldes, das etwas enthält. */
+    fun text(vararg names: String): String? = names.firstNotNullOfOrNull { fields[it].textOrNull() }
+
+    /** Erster Eintrag einer Liste - oder der Text selbst, wenn das Panel keine Liste schickt. */
+    fun first(name: String): String? = when (val value = fields[name]) {
+        is JsonArray -> value.firstNotNullOfOrNull { (it as? JsonPrimitive).textOrNull() }
+        else -> value.textOrNull()
+    }
+
+    /** Die Beschreibung - Klartext, anders als beim EPG nicht base64. */
+    val plot: String? get() = PLOT_FIELDS.firstNotNullOfOrNull { usablePlot(fields[it].textOrNull()) }
+
+    private companion object {
+        val PLOT_FIELDS = listOf("plot", "description", "overview")
+    }
+}
+
+fun JsonElement?.xtreamInfo(): XtreamInfo = XtreamInfo(this as? JsonObject ?: JsonObject(emptyMap()))
+
+private val PLOT_PLACEHOLDERS = setOf(
+    "n/a", "na", "null", "none", "unknown", "tba", "no description", "no description available", "no overview",
+    "keine beschreibung", "keine beschreibung vorhanden", "keine beschreibung verfügbar",
+)
+
+/** Beschreibung ohne Platzhalter: "", "N/A", "null" oder "-" sind keine. */
+fun usablePlot(raw: String?): String? {
+    val text = raw?.trim() ?: return null
+    if (text.none { it.isLetter() } || text.lowercase().trimEnd('.', '!') in PLOT_PLACEHOLDERS) return null
+    return text
+}
+
 /** "1699999999" / 1699999999 → Epoch-Millis; 0, leer oder Unsinn → null. */
 fun JsonPrimitive?.toEpochMillisOrNull(): Long? =
     this?.contentOrNull?.trim()?.toLongOrNull()?.takeIf { it > 0 }?.times(1000)
 
 @Serializable
 data class XtreamSeriesInfoResponse(
-    val info: XtreamSeriesDetailInfoDto? = null,
-    val seasons: List<XtreamSeasonDto> = emptyList(),
+    val info: JsonElement? = null,
+    val seasons: JsonElement? = null,
+    @Serializable(with = EpisodesBySeasonSerializer::class)
     val episodes: Map<String, List<XtreamEpisodeDto>> = emptyMap(),
 )
 
-/** Gespiegelt an XtreamVodInfoDto - manche Panels liefern diesen Block unvollständig oder gar nicht. */
-@Serializable
-data class XtreamSeriesDetailInfoDto(
-    val plot: String? = null,
-    val cover: String? = null,
-    @SerialName("backdrop_path") val backdropPath: List<String> = emptyList(),
-    val genre: String? = null,
-    @SerialName("releaseDate") val releaseDate: String? = null,
-    @SerialName("youtube_trailer") val youtubeTrailer: String? = null,
-)
-
-@Serializable
-data class XtreamSeasonDto(
-    @SerialName("season_number") val seasonNumber: Int? = null,
-    val name: String? = null,
-)
+/**
+ * Folgen je Staffel. PHP-Panels schicken statt {"1": […]} eine Liste, wenn die Staffeln lückenlos
+ * ab 0 zählen, und [] für eine Serie ohne Folgen - sonst kostete das die ganze Antwort.
+ */
+object EpisodesBySeasonSerializer : JsonTransformingSerializer<Map<String, List<XtreamEpisodeDto>>>(
+    MapSerializer(String.serializer(), ListSerializer(XtreamEpisodeDto.serializer())),
+) {
+    override fun transformDeserialize(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> element
+        is JsonArray -> JsonObject(element.withIndex().associate { (season, episodes) -> season.toString() to episodes })
+        else -> JsonObject(emptyMap())
+    }
+}
 
 @Serializable
 data class XtreamEpisodeDto(

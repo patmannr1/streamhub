@@ -59,6 +59,8 @@ data class AppSettings(
     val showScores: Boolean = false,
     /** Startseite und Bildschirmschoner zu Weihnachten, Silvester und Ostern schmücken (siehe Festival). */
     val festiveDecor: Boolean = true,
+    /** Fehlt beim Anbieter eine Beschreibung, bei Wikipedia und TVmaze nachsehen (siehe ExternalPlots). */
+    val externalPlots: Boolean = true,
     /** Welche Apps in der Streaming-Leiste stehen; die ganze Leiste ist eine Zeile in [homeLayout]. */
     val streamingApps: StreamingAppChoice = StreamingAppChoice(),
 )
@@ -80,6 +82,7 @@ class AppSettingsStore(private val context: Context) {
     private val screensaverMinutesKey = intPreferencesKey("screensaver_minutes")
     private val showScoresKey = booleanPreferencesKey("show_scores")
     private val festiveDecorKey = booleanPreferencesKey("festive_decor")
+    private val externalPlotsKey = booleanPreferencesKey("external_plots")
     private val streamingAppsKey = stringPreferencesKey("streaming_apps")
 
     val settings: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
@@ -99,6 +102,7 @@ class AppSettingsStore(private val context: Context) {
             screensaverMinutes = prefs[screensaverMinutesKey] ?: 5,
             showScores = prefs[showScoresKey] ?: false,
             festiveDecor = prefs[festiveDecorKey] ?: true,
+            externalPlots = prefs[externalPlotsKey] ?: true,
             streamingApps = StreamingAppChoice.parse(prefs[streamingAppsKey]),
         )
     }
@@ -149,6 +153,10 @@ class AppSettingsStore(private val context: Context) {
 
     suspend fun setFestiveDecor(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[festiveDecorKey] = enabled }
+    }
+
+    suspend fun setExternalPlots(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[externalPlotsKey] = enabled }
     }
 
     suspend fun setStreamingAppShown(packageName: String, shown: Boolean) {

@@ -41,6 +41,7 @@ import tv.streamhub.core.designsystem.watchedActions
 import tv.streamhub.core.repository.SeriesUpdates
 import tv.streamhub.core.designsystem.ContextMenu
 import tv.streamhub.core.designsystem.MediaTile
+import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.designsystem.MenuAction
 import tv.streamhub.core.designsystem.SidebarItem
 import tv.streamhub.core.designsystem.TvSafeArea
@@ -267,6 +268,8 @@ private fun SeriesInfoPanel(viewModel: SeriesViewModel, series: List<SeriesEntit
     }
     val item = remember(focusedId, series) { series.firstOrNull { it.seriesId == focusedId } }
     val detail = item?.let { info[it.seriesId] }
+    // Ein leerer Text im Katalog darf die Beschreibung aus den Details nicht verdecken.
+    val plot = usablePlot(item?.plot) ?: detail?.plot
     val seasons = detail?.episodesBySeason?.keys?.count { it > 0 } ?: 0
     val episodes = detail?.episodesBySeason?.values?.sumOf { it.size } ?: 0
     CatalogInfoPanel(
@@ -279,8 +282,9 @@ private fun SeriesInfoPanel(viewModel: SeriesViewModel, series: List<SeriesEntit
                 else -> null
             },
         ) + splitGenres(detail?.genre, max = 2),
-        plot = item?.plot ?: detail?.plot,
-        loading = item != null && item.plot == null && detail == null,
+        plot = plot,
+        plotSource = detail?.plotSource,
+        loading = item != null && plot == null && detail == null,
         modifier = Modifier.padding(start = 20.dp, end = TvSafeArea.horizontal, top = 8.dp),
     )
 }

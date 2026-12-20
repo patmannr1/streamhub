@@ -32,6 +32,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
+import tv.streamhub.core.description.PlotSource
 import tv.streamhub.core.designsystem.MetaChip
 import tv.streamhub.core.designsystem.TvSafeArea
 import tv.streamhub.core.designsystem.rememberClock
@@ -50,7 +51,7 @@ class ScreensaverSlide(
     val load: suspend () -> ScreensaverDetail?,
 )
 
-data class ScreensaverDetail(val backdropUrl: String?, val plot: String?, val meta: List<String>)
+data class ScreensaverDetail(val backdropUrl: String?, val plot: String?, val meta: List<String>, val plotSource: PlotSource? = null)
 
 private const val SLIDE_MS = 12_000L
 
@@ -172,6 +173,14 @@ private fun Slide(slide: ScreensaverSlide, detail: ScreensaverDetail?, imageAlph
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+            detail?.plotSource?.let { source ->
+                Text(
+                    text = source.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
         }

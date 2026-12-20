@@ -120,7 +120,16 @@ class VodViewModel(
         if (!infoRequested.add(streamId)) return
         viewModelScope.launch {
             val detail = repository.fetchVodDetail(streamId)
-            if (detail == null) infoRequested.remove(streamId) else _info.update { it + (streamId to detail) }
+            if (detail == null) {
+                infoRequested.remove(streamId)
+            } else {
+                _info.update { it + (streamId to detail) }
+                // Fehlt der Text beim Anbieter, kommt er gleich hinterher.
+                val described = repository.withPlot(streamId, detail)
+                if (described != detail) _info.update { it + (streamId to described) }
+                // Vielleicht war die Quelle nur gerade nicht erreichbar: beim nächsten Mal wieder versuchen.
+                if (described.plot == null) infoRequested.remove(streamId)
+            }
         }
         // Die nächsten Filme in der Liste gleich mit: wer weiterscrollt, liest ihre Beschreibung ohne
         // Wartezeit (und auf der Detailseite sind sie ebenfalls schon da).
