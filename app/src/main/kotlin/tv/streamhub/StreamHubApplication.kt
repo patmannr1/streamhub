@@ -6,6 +6,7 @@ import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
 import okhttp3.OkHttpClient
 import tv.streamhub.core.apps.InstalledApps
+import tv.streamhub.core.backup.BackupManager
 import tv.streamhub.core.sport.SportRepository
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
@@ -15,14 +16,18 @@ import tv.streamhub.core.diagnostics.EventLog
 import tv.streamhub.core.epg.EpgImportWorker
 import tv.streamhub.core.epg.EpgImporter
 import tv.streamhub.core.player.DispatcharrLive
+import tv.streamhub.core.provider.ProviderManager
 import tv.streamhub.core.remote.RemoteControl
 import tv.streamhub.core.repository.WatchMarks
 import tv.streamhub.core.settings.AppSettingsStore
+import tv.streamhub.core.tvhome.WatchNextRow
 import tv.streamhub.core.update.AppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import tv.streamhub.core.share.SmbShare
@@ -36,6 +41,8 @@ import tv.streamhub.core.repository.XtreamRepository
 import tv.streamhub.core.security.CredentialsStore
 import tv.streamhub.core.sync.SyncRepository
 import tv.streamhub.core.sync.SyncSettingsStore
+
+private const val TV_HOME_DELAY_MS = 1_000L
 
 class StreamHubApplication : Application(), ImageLoaderFactory {
 
@@ -118,6 +125,14 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
     lateinit var installedApps: InstalledApps
         private set
 
+    lateinit var backupManager: BackupManager
+        private set
+
+    lateinit var providerManager: ProviderManager
+        private set
+
+    private lateinit var watchNextRow: WatchNextRow
+
     /**
      * Lebt so lange wie der Prozess: Der Abgleich beim Verlassen der App darf nicht mit der
      * Activity sterben, sonst ist genau der letzte Wiedergabestand der, der nicht ankommt.
@@ -127,6 +142,15 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
     /** Stößt einen Abgleich an, ohne auf ihn zu warten. */
     fun syncInBackground() {
         applicationScope.launch { runCatching { syncRepository.syncNow() } }
+    }
+
+    /** Beim Verlassen der App: gleich darauf sieht man den Startbildschirm des Fernsehers. */
+    fun updateTvHome() {
+        applicationScope.launch {
+            // Der Player schreibt seinen letzten Stand im selben Moment.
+            delay(TV_HOME_DELAY_MS)
+            watchNextRow.refresh()
+        }
     }
 
     override fun onCreate() {
@@ -159,6 +183,8 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
         watchHistoryRepository = WatchHistoryRepository(database.watchHistoryDao(), database.syncDao())
         mediaFavoritesRepository = MediaFavoritesRepository(database.mediaFavoriteDao(), database.syncDao())
         watchMarks = WatchMarks(xtreamRepository, embyRepository, watchHistoryRepository, seriesUpdates)
+        watchNextRow = WatchNextRow(this, watchHistoryRepository.observeContinueWatching(), appSettingsStore.settings.map { it.tvHomeRow })
+        applicationScope.launch { watchNextRow.keepUpdated() }
         syncSettingsStore = SyncSettingsStore(this)
         // Vor allem anderen, was die Server-Adresse liest (Abgleich, Protokoll, Dispatcharr, Update):
         // bestehende Installationen behalten ihren bisherigen Heimserver. Liest nur zwei kleine
@@ -183,6 +209,24 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
             credentialsStore = credentialsStore,
             settingsStore = syncSettingsStore,
             embyToken = { embyRepository.currentToken },
+        )
+        providerManager = ProviderManager(
+            context = this,
+            database = database,
+            credentialsStore = credentialsStore,
+            repository = xtreamRepository,
+            syncRepository = syncRepository,
+            seriesUpdates = seriesUpdates,
+            epgImporter = epgImporter,
+        )
+        backupManager = BackupManager(
+            database = database,
+            credentialsStore = credentialsStore,
+            appSettingsStore = appSettingsStore,
+            syncSettingsStore = syncSettingsStore,
+            repository = xtreamRepository,
+            embyRepository = embyRepository,
+            version = BuildConfig.VERSION_NAME,
         )
         EventLog.init(
             context = this,

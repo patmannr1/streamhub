@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import tv.streamhub.core.provider.ProviderIds
 
 /**
  * Neue Folgen bei Lieblingsserien. Für jede Serie merkt sich das Gerät, welche Folgen es beim
@@ -100,6 +101,17 @@ class SeriesUpdates(context: Context, private val repository: XtreamRepository) 
         _firstNew.update { it - seriesId }
         _knownEpisodes.update { it + (seriesId to episodes) }
         return fresh
+    }
+
+    /** Der Anbieter auf [slot] ist entfernt: alles zu seinen Serien vergessen. */
+    fun forget(slot: Int) {
+        val keys = prefs.all.keys.filter { key ->
+            key.substringAfterLast('_').toIntOrNull()?.let { ProviderIds.slotOf(it) == slot } == true
+        }
+        prefs.edit().apply { keys.forEach(::remove) }.apply()
+        _newCounts.value = loadNewCounts()
+        _knownEpisodes.value = loadKnownEpisodes()
+        _firstNew.value = loadFirstNew()
     }
 
     private fun loadNewCounts(): Map<Int, Int> =

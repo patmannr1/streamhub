@@ -42,6 +42,7 @@ import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import tv.streamhub.R
 import tv.streamhub.core.apps.InstalledApps
+import tv.streamhub.core.backup.BackupManager
 import tv.streamhub.core.database.LiveChannelEntity
 import tv.streamhub.core.database.MediaFavoriteEntity
 import tv.streamhub.core.database.ReminderDao
@@ -61,9 +62,13 @@ import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.player.DispatcharrLive
 import tv.streamhub.core.player.DisplayModeSwitcher
 import tv.streamhub.core.player.FrameRateMemory
+import tv.streamhub.core.player.IntroSpan
 import tv.streamhub.core.player.SleepControl
 import tv.streamhub.core.player.SleepTimer
 import tv.streamhub.core.remote.OpenTarget
+import tv.streamhub.core.provider.ProviderIds
+import tv.streamhub.core.provider.ProviderManager
+import tv.streamhub.core.provider.TvProvider
 import tv.streamhub.core.remote.OtherDevicePlayback
 import tv.streamhub.core.remote.PlaybackAction
 import tv.streamhub.core.remote.PlayerRemoteAction
@@ -108,6 +113,8 @@ import tv.streamhub.core.sync.RedisClient
 import tv.streamhub.core.update.AppUpdater
 import tv.streamhub.core.update.AvailableUpdate
 import tv.streamhub.core.update.UpdateResult
+import tv.streamhub.feature.backup.BackupScreen
+import tv.streamhub.feature.backup.BackupViewModel
 import tv.streamhub.feature.common.AppSection
 import tv.streamhub.feature.common.DetailPager
 import tv.streamhub.feature.common.LocalMiniPlayerSlot
@@ -227,6 +234,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         val app = application as StreamHubApplication
         app.syncInBackground()
+        app.updateTvHome()
         app.remoteControl.setForeground(false)
     }
 
@@ -275,6 +283,8 @@ class MainActivity : ComponentActivity() {
                             remoteControl = app.remoteControl,
                             seriesUpdates = app.seriesUpdates,
                             installedApps = app.installedApps,
+                            backupManager = app.backupManager,
+                            providerManager = app.providerManager,
                             watchMarks = app.watchMarks,
                             displayModes = displayModes,
                             lastInput = lastInput,
@@ -294,7 +304,8 @@ private const val SYNC_INTERVAL_MS = 5L * 60 * 1000
 private sealed interface Screen {
     data object Setup : Screen
     /** Quelle nachträglich einrichten (aus den Einstellungen; Zurück führt wieder dorthin). null = erst auswählen. */
-    data class AddSource(val source: SetupSource? = null) : Screen
+    /** [editing]: Zugang dieses Fernsehanbieters ändern; null = eine Quelle hinzufügen. */
+    data class AddSource(val source: SetupSource? = null, val editing: TvProvider? = null) : Screen
     data object Home : Screen
     data object LiveTv : Screen
     data object Vod : Screen
@@ -316,6 +327,8 @@ private sealed interface Screen {
     data class Search(val returnTo: Screen, val initialQuery: String? = null) : Screen
     data object Settings : Screen
     data object ProblemReport : Screen
+    /** Sichern und übertragen. Aus der Einrichtung heraus (returnTo = Setup) geht nur das Einspielen. */
+    data class Backup(val returnTo: Screen) : Screen
     data class EpgGuide(
         val categoryId: String,
         val channels: List<LiveChannelEntity>,
@@ -387,6 +400,8 @@ private fun AppRoot(
     remoteControl: RemoteControl,
     seriesUpdates: SeriesUpdates,
     installedApps: InstalledApps,
+    backupManager: BackupManager,
+    providerManager: ProviderManager,
     watchMarks: WatchMarks,
     displayModes: DisplayModeSwitcher,
     lastInput: StateFlow<Long>,
@@ -427,7 +442,9 @@ private fun AppRoot(
 
     // Die eine Verbindung zum Anbieter: vor dem ersten Stream einer Sitzung nachsehen, ob ein anderes
     // Gerät sie gerade hält, und dann fragen statt beiden Geräten das Bild abzuwürgen.
-    var providerCleared by remember { mutableStateOf(false) }
+    // Hier das Konto, für das nachgesehen ist ("" = Anbieter unbekannt); null = noch nicht geprüft.
+    var clearedAccount by remember { mutableStateOf<String?>(null) }
+    fun accountOf(player: Screen.Player): String = remoteControl.accountOf(player.target.contentKey).orEmpty()
     // Live über Dispatcharr teilen sich Geräte die Verbindung nur beim SELBEN Sender - deshalb dort vor
     // JEDEM neuen Stream nachsehen, nicht nur vor dem ersten der Sitzung. Gilt für diese Adresse.
     var clearedUrl by remember { mutableStateOf<String?>(null) }
@@ -438,7 +455,7 @@ private fun AppRoot(
     val playbackActive = screen is Screen.Player || miniPlayer != null
     LaunchedEffect(playbackActive) {
         if (!playbackActive) {
-            providerCleared = false
+            clearedAccount = null
             clearedUrl = null
         }
         // Abspielen: Übergabe-Aufträge alle paar Sekunden abholen, sonst wartet das andere Gerät
@@ -479,13 +496,15 @@ private fun AppRoot(
     LaunchedEffect(playbackActive) {
         if (!playbackActive && sleepTimer == SleepTimer.EndOfItem) sleepTimer = null
     }
-    val storedCredentials by credentialsStore.xtreamCredentials.collectAsState(initial = null)
+    val storedProviders by credentialsStore.providers.collectAsState(initial = null)
     // Nur ein Medienserver eingerichtet (kein IPTV-Anbieter): dann führt dessen Anmeldung aus der
     // Einrichtung heraus. null = gespeicherter Stand noch nicht gelesen.
     val storedSources by credentialsStore.sources.collectAsState(initial = null)
     LaunchedEffect(storedSources) {
         val sources = storedSources ?: return@LaunchedEffect
         if (screen is Screen.Setup && !sources.iptv && (sources.mediaServer || sources.share)) screen = Screen.Home
+        // Die letzte Quelle wurde in den Einstellungen entfernt.
+        if (screen is Screen.Settings && !sources.any) screen = Screen.Setup
     }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -493,7 +512,7 @@ private fun AppRoot(
     val newEpisodeCounts by seriesUpdates.newCounts.collectAsState()
     val deviceApps by installedApps.apps.collectAsState()
     val firstNewEpisodes by seriesUpdates.firstNew.collectAsState()
-    // Anbieter-Konto für den Abo-Hinweis auf der Startseite.
+    // Anbieter-Konten (je Platz) für den Abo-Hinweis auf der Startseite.
     var accountInfo by remember { mutableStateOf(repository.accountInfo) }
     // Gesehen-Haken für Xtream-Filme/-Folgen aus dem Verlauf; bei Serien der Anteil gesehener Folgen,
     // soweit ihre Folgen bekannt sind (Lieblingsserien und jede hier geöffnete Serie).
@@ -526,14 +545,15 @@ private fun AppRoot(
     // wer währenddessen weggeht, bricht es nicht ab.
     var channelReloadStatus by remember { mutableStateOf<String?>(null) }
     var channelReloadRunning by remember { mutableStateOf(false) }
-    fun reloadChannels() {
+    // [added] = Anbieter gerade hinzugefügt: dann braucht nur er Programm, nicht auch die anderen.
+    fun reloadChannels(added: Boolean = false) {
         if (channelReloadRunning) return
         channelReloadRunning = true
         channelReloadStatus = "Senderliste wird geladen…"
         coroutineScope.launch {
             val before = runCatching { repository.channelCount() }.getOrDefault(0)
             repository.syncLiveCatalog().fold(
-                onSuccess = {
+                onSuccess = { failures ->
                     val after = runCatching { repository.channelCount() }.getOrDefault(0)
                     val diff = after - before
                     val change = when {
@@ -542,9 +562,10 @@ private fun AppRoot(
                         else -> " (${-diff} weniger als vorher)"
                     }
                     channelReloadStatus = "${"%,d".format(Locale.GERMANY, after)} Sender geladen$change · " +
-                        "das Programm wird jetzt neu geladen"
+                        (if (added) "das Programm wird jetzt geladen" else "das Programm wird jetzt neu geladen") +
+                        failures.joinToString("") { " · nicht geladen: $it" }
                     // Neue Sender brauchen Programm (auch aus der zweiten Quelle).
-                    EpgImportWorker.runNow(context)
+                    if (added) EpgImportWorker.runMissingNow(context) else EpgImportWorker.runNow(context)
                 },
                 onFailure = { e -> channelReloadStatus = "Senderliste nicht geladen: ${e.message ?: e.javaClass.simpleName}" },
             )
@@ -582,14 +603,19 @@ private fun AppRoot(
         }
     }
 
-    // storedCredentials liefert beim ersten Composable-Frame immer erst null (Platzhalter),
+    // storedProviders liefert beim ersten Composable-Frame immer erst null (Platzhalter),
     // bevor der eigentliche Wert asynchron aus dem DataStore geladen ist - deshalb hier auf
     // jede Änderung reagieren statt nur einmalig zu prüfen, sonst wird der echte Wert verpasst.
-    LaunchedEffect(storedCredentials) {
-        val credentials = storedCredentials ?: return@LaunchedEffect
-        repository.bind(credentials)
+    LaunchedEffect(storedProviders) {
+        val providers = storedProviders ?: return@LaunchedEffect
+        repository.bind(providers)
         // Kontodaten gleich nach dem Anmelden - die 5-Minuten-Schleife lief womöglich schon davor.
-        coroutineScope.launch { repository.refreshAccountInfo()?.let { accountInfo = it } }
+        accountInfo = repository.accountInfo
+        if (providers.isEmpty()) return@LaunchedEffect
+        coroutineScope.launch {
+            repository.refreshAccountInfo()
+            accountInfo = repository.accountInfo
+        }
         // Programmdaten älter als einen Tag (oder noch nie geladen): gleich nach dem Start holen.
         EpgImportWorker.runSoonIfStale(context)
         // Senderliste und Programm für Hermes bereitlegen, sobald die Startseite steht (ändert sich
@@ -631,9 +657,14 @@ private fun AppRoot(
             // Neue Folgen bei Lieblingsserien (je Serie höchstens alle 6 h ein Abruf).
             runCatching { seriesUpdates.checkFavorites() }
             // Kontodaten (Abo-Ende) höchstens alle 6 h.
-            val account = repository.accountInfo
-            if (account == null || System.currentTimeMillis() - account.fetchedAt > ACCOUNT_REFRESH_MS) {
-                repository.refreshAccountInfo()?.let { accountInfo = it }
+            val accounts = repository.accountInfo
+            val outdated = repository.providers.value.any { provider ->
+                !provider.credentials.isPlaylist &&
+                    System.currentTimeMillis() - (accounts[provider.slot]?.fetchedAt ?: 0L) > ACCOUNT_REFRESH_MS
+            }
+            if (outdated) {
+                repository.refreshAccountInfo()
+                accountInfo = repository.accountInfo
             }
             // Sprachsteuerung: wartende Aufträge (Erinnerungen) holen, Export aktuell halten.
             remoteControl.pollQueue()
@@ -664,6 +695,8 @@ private fun AppRoot(
             is Screen.EpgGuide -> Screen.LiveTv
             is Screen.Settings -> Screen.Home
             is Screen.ProblemReport -> Screen.Settings
+            // Nach dem Einspielen auf einem frischen Gerät ist die Einrichtung schon erledigt.
+            is Screen.Backup -> if (current.returnTo is Screen.Setup && storedSources?.any == true) Screen.Home else current.returnTo
             is Screen.SeriesDetail -> current.returnTo
             is Screen.VodDetail -> current.returnTo
             is Screen.PhotoViewer -> Screen.MyMedia
@@ -723,7 +756,7 @@ private fun AppRoot(
      */
     suspend fun seriesQueueFor(target: WatchTarget): Pair<List<QueueItem>, Int>? {
         val titleKey = watchTitleKey(target.contentKey, target.title, target.subtitle)
-        for (series in repository.seriesNamed(target.title)) {
+        for (series in repository.seriesNamed(target.title, ProviderIds.slotOfKey(target.contentKey) ?: ProviderIds.FIRST_SLOT)) {
             val detail = repository.fetchSeriesDetail(series.seriesId) ?: continue
             val queue = episodeQueue(series, detail)
             val index = queue.indexOfFirst { it.target.contentKey == target.contentKey }.takeIf { it >= 0 }
@@ -731,6 +764,36 @@ private fun AppRoot(
             if (index >= 0) return queue to index
         }
         return null
+    }
+
+    /** Aus "Weiterschauen" an der alten Stelle weiterspielen. */
+    suspend fun playEntry(entry: WatchHistoryEntity) {
+        val target = WatchTarget(
+            contentKey = entry.contentKey,
+            sourceType = entry.sourceType,
+            title = entry.title,
+            imageUrl = entry.imageUrl,
+            resumeStreamUrl = entry.resumeStreamUrl,
+            backdropUrl = entry.backdropUrl,
+            subtitle = entry.subtitle,
+        )
+        // Eine Folge bekommt auch von hier aus die ganze Serie als Warteschlange - sonst
+        // fehlten "Nächste Folge" und das Vormerken der nächsten. Kurz begrenzt: lieber
+        // ohne Warteschlange starten als warten.
+        val found = if (entry.sourceType == "SERIES_EPISODE") {
+            withTimeoutOrNull(SERIES_LOOKUP_TIMEOUT_MS) { seriesQueueFor(target) }
+        } else {
+            null
+        }
+        val item = found?.let { (queue, index) -> queue[index] }
+        screen = Screen.Player(
+            streamUrl = item?.streamUrl ?: entry.resumeStreamUrl,
+            target = item?.target ?: target,
+            resumePositionMs = entry.positionMs.takeIf { !entry.isNextUp() && it < entry.durationMs * WATCHED_FRACTION } ?: 0L,
+            returnTo = Screen.Home,
+            queue = found?.first.orEmpty(),
+            queueIndex = found?.second ?: 0,
+        )
     }
 
     /**
@@ -794,7 +857,7 @@ private fun AppRoot(
                 return@launch
             }
             if (idle) {
-                providerCleared = true
+                clearedAccount = accountOf(player)
                 clearedUrl = player.streamUrl
             }
             screen = player
@@ -1023,6 +1086,18 @@ private fun AppRoot(
             .take(2)
         val seen = HashSet<Any>()
         return (listOf(title.trim()) + words).distinct().flatMap { search(it) }.filter { seen.add(key(it)) }
+    }
+
+    suspend fun remoteResume(contentKey: String): RemoteResult {
+        val entry = watchHistoryRepository.entry(contentKey)?.takeIf { !it.sourceType.startsWith("LIVE_") }
+        if (entry == null) {
+            screen = Screen.Home
+            return RemoteResult(false, "Dieser Titel steht nicht mehr in „Weiterschauen“.")
+        }
+        if (entry.sourceType.startsWith("EMBY_")) ensureEmby()
+        // Läuft er hier noch (nur kurz auf den Startbildschirm gewechselt), bleibt alles, wie es ist.
+        if ((screen as? Screen.Player)?.target?.contentKey != contentKey) playEntry(entry)
+        return RemoteResult(true, "Weiter geht es mit „${entry.title}“.")
     }
 
     suspend fun remotePlayMovie(title: String, year: Int?): RemoteResult {
@@ -1280,6 +1355,7 @@ private fun AppRoot(
             screen = Screen.Search(returnTo = remoteReturnTarget(), initialQuery = command.text)
             RemoteResult(true, "Ich suche nach „${command.text}“.")
         }
+        is RemoteCommand.Resume -> remoteResume(command.contentKey)
         is RemoteCommand.PlayMovie -> remotePlayMovie(command.title, command.year)
         is RemoteCommand.PlaySeries -> remotePlaySeries(command.title, command.season, command.episode)
         is RemoteCommand.Remind -> {
@@ -1330,7 +1406,9 @@ private fun AppRoot(
         while (true) {
             val command = remoteControl.next()
             val ready = withTimeoutOrNull(REMOTE_READY_TIMEOUT_MS) {
-                while (!repository.isBound || screen is Screen.Setup) delay(100)
+                // Fortsetzen geht auch ganz ohne Anbieter - mit Titeln vom Medienserver.
+                fun connected() = repository.isBound || command is RemoteCommand.Resume && storedSources?.iptv == false
+                while (!connected() || screen is Screen.Setup) delay(100)
             } != null
             val result = if (!ready) {
                 RemoteResult(false, "StreamHub ist auf diesem Gerät noch nicht eingerichtet.")
@@ -1432,7 +1510,7 @@ private fun AppRoot(
                         prompt.others.forEach { remoteControl.awaitIdle(it.room) }
                         handOffWaiting = null
                         if (screen === prompt.player) {
-                            providerCleared = true
+                            clearedAccount = accountOf(prompt.player)
                             clearedUrl = prompt.player.streamUrl
                         }
                     }
@@ -1502,7 +1580,10 @@ private fun AppRoot(
         // Zeitversetzt/Archiv bleibt bei "einmal je Sitzung": dort folgt Stück auf Stück, jede Prüfung
         // wäre ein schwarzer Moment zwischen zwei Fenstern.
         val needsProviderCheck = current.target.sourceType in RemoteControl.PROVIDER_KINDS && (
-            !providerCleared ||
+            clearedAccount.let { cleared ->
+                // Anderer Anbieter als bisher: eine andere Verbindung, also auch dort nachsehen.
+                cleared == null || accountOf(current).let { it.isNotEmpty() && cleared.isNotEmpty() && it != cleared }
+            } ||
                 (current.target.sourceType == "LIVE_CHANNEL" && DispatcharrLive.isActive && clearedUrl != current.streamUrl)
             )
         if (needsProviderCheck) {
@@ -1512,9 +1593,10 @@ private fun AppRoot(
             LaunchedEffect(current) {
                 // Wer über Dispatcharr dieselbe Quelle spielt, die hier starten soll, stört nicht - mitschauen.
                 val ownStreamId = current.target.liveStreamId().takeIf { current.target.sourceType == "LIVE_CHANNEL" }
-                val busy = remoteControl.othersPlaying().filter { it.usesProvider && !it.sharesChannelWith(ownStreamId) }
+                val ownAccount = accountOf(current).ifEmpty { null }
+                val busy = remoteControl.othersPlaying().filter { it.usesAccount(ownAccount) && !it.sharesChannelWith(ownStreamId) }
                 if (busy.isEmpty()) {
-                    providerCleared = true
+                    clearedAccount = ownAccount.orEmpty()
                     clearedUrl = current.streamUrl
                 } else {
                     connectionPrompt = ConnectionPrompt(current, busy)
@@ -1538,7 +1620,7 @@ private fun AppRoot(
             LaunchedEffect(liveStreamId) {
                 val channel = liveStreamId?.let { repository.channel(it) } ?: return@LaunchedEffect
                 val before = currentLiveChannel
-                if (before != null && ChannelGrouping.groupKey(before.name) != ChannelGrouping.groupKey(channel.name)) {
+                if (before != null && ChannelGrouping.groupKey(before) != ChannelGrouping.groupKey(channel)) {
                     previousLiveChannel = before
                 }
                 currentLiveChannel = channel
@@ -1588,6 +1670,15 @@ private fun AppRoot(
                                 zapFavorites = current.zapFavorites,
                             )
                         }
+                    }
+                }
+            }
+            val introProvider: (suspend () -> IntroSpan?)? = remember(current.target) {
+                current.target.embyItemId()?.takeIf { current.target.sourceType == "EMBY_VIDEO" }?.let { itemId ->
+                    suspend {
+                        // Direkt nach dem App-Start aus "Weiterschauen" fehlt die Anmeldung am Medienserver evtl. noch.
+                        ensureEmby()
+                        embyRepository.introOf(itemId)
                     }
                 }
             }
@@ -1720,6 +1811,8 @@ private fun AppRoot(
                 remoteRequests = playerRemote,
                 mini = mini,
                 sleep = SleepControl(sleepTimer, sleepSecondsLeft, onSet = { sleepTimer = it }, onItemEnded = ::stopForSleep),
+                introProvider = introProvider,
+                onSubtitleLook = { look -> coroutineScope.launch { appSettingsStore.setSubtitleLook(look) } },
                 onFrameRate = { fps ->
                     frameRates.put(current.target, fps)
                     if (appSettings.matchFrameRate) displayModes.matchFrameRate(fps)
@@ -1808,7 +1901,7 @@ private fun AppRoot(
     when (val current = screen) {
         is Screen.Settings -> {
             val viewModel: SettingsViewModel = viewModel(
-                factory = viewModelFactory { SettingsViewModel(syncRepository, syncSettingsStore, appSettingsStore, repository) },
+                factory = viewModelFactory { SettingsViewModel(syncRepository, syncSettingsStore, appSettingsStore, repository, credentialsStore, providerManager) },
             )
             val epgState by epgImporter.state.collectAsState()
             SettingsScreen(
@@ -1823,7 +1916,15 @@ private fun AppRoot(
                 statusProvider = { buildStatusReport(repository, embyRepository, remoteControl, syncSettingsStore) },
                 onAddIptv = { screen = Screen.AddSource() },
                 onAddMediaServer = { screen = Screen.AddSource(SetupSource.MEDIA_SERVER) },
+                onEditProvider = { provider ->
+                    screen = Screen.AddSource(if (provider.credentials.isPlaylist) SetupSource.PLAYLIST else SetupSource.IPTV, provider)
+                },
+                onRemoveProvider = { slot ->
+                    // Das kleine Bild oben rechts zeigt womöglich gerade einen seiner Sender.
+                    if (miniPlayer?.let { ProviderIds.slotOfKey(it.target.contentKey) } == slot) miniPlayer = null
+                },
                 onReportProblem = { screen = Screen.ProblemReport },
+                onBackup = { screen = Screen.Backup(returnTo = Screen.Settings) },
                 installedApps = deviceApps,
                 onPreviewFestival = { festival, style ->
                     val preview = FestiveMoment.preview(festival)
@@ -1848,18 +1949,47 @@ private fun AppRoot(
             )
         }
 
+        is Screen.Backup -> {
+            val canSave = current.returnTo !is Screen.Setup
+            val viewModel: BackupViewModel = viewModel(
+                key = "backup_$canSave",
+                factory = viewModelFactory { BackupViewModel(backupManager, canSave) },
+            )
+            BackupScreen(
+                viewModel = viewModel,
+                canSave = canSave,
+                onRestored = { result ->
+                    if (result.providerChanged) {
+                        // Auf einem frischen Gerät ist noch gar kein Programm da: nur das Fehlende holen.
+                        reloadChannels(added = !canSave)
+                        // Filme und Serien holt dort die Startseite selbst, die Senderliste nicht -
+                        // ohne sie fehlten die eingespielten Favoriten bis zum Hintergrundlauf.
+                        if (canSave) coroutineScope.launch {
+                            repository.syncVodCatalog(force = true)
+                            repository.syncSeriesCatalog(force = true)
+                        }
+                    }
+                },
+                onClose = { result -> screen = if (result?.ready == true) Screen.Home else current.returnTo },
+            )
+        }
+
         is Screen.Setup -> {
             val viewModel: SetupViewModel = viewModel(
                 factory = viewModelFactory { SetupViewModel(repository, embyRepository, credentialsStore) },
             )
-            SetupScreen(viewModel = viewModel, onLoginSuccess = { screen = Screen.Home })
+            SetupScreen(
+                viewModel = viewModel,
+                onLoginSuccess = { screen = Screen.Home },
+                onRestoreBackup = { screen = Screen.Backup(returnTo = Screen.Setup) },
+            )
         }
 
         is Screen.AddSource -> {
             // Eigener Schlüssel: das ViewModel der Ersteinrichtung könnte noch "Erfolg" melden.
             val viewModel: SetupViewModel = viewModel(
-                key = "add_source",
-                factory = viewModelFactory { SetupViewModel(repository, embyRepository, credentialsStore) },
+                key = "add_source_${current.editing?.slot}",
+                factory = viewModelFactory { SetupViewModel(repository, embyRepository, credentialsStore, current.editing) },
             )
             SetupScreen(
                 viewModel = viewModel,
@@ -1870,7 +2000,7 @@ private fun AppRoot(
                     // Programm gleich holen, sonst blieben Startseite und Kopfzeile bis zum
                     // nächsten Start leer.
                     if (source == SetupSource.IPTV || source == SetupSource.PLAYLIST) {
-                        reloadChannels()
+                        reloadChannels(added = current.editing == null)
                         coroutineScope.launch {
                             repository.syncVodCatalog()
                             repository.syncSeriesCatalog()
@@ -1919,7 +2049,7 @@ private fun AppRoot(
                 },
                 onHideApp = { app -> coroutineScope.launch { appSettingsStore.setStreamingAppShown(app.packageName, false) } },
                 onArrangeApps = { order -> coroutineScope.launch { appSettingsStore.setStreamingAppOrder(order) } },
-                aboNotice = accountInfo?.expiresAt?.let(::aboNotice),
+                aboNotice = aboNotice(accountInfo, repository::providerLabel),
                 watchProgress = watchProgress,
                 seriesWatch = seriesWatch,
                 onSetWatched = { mark, watched ->
@@ -1962,6 +2092,12 @@ private fun AppRoot(
                         syncRepository.syncNow()
                     }
                 },
+                onArrangeFavorites = { streamIds ->
+                    coroutineScope.launch {
+                        repository.arrangeFavorites(streamIds)
+                        syncRepository.syncNow()
+                    }
+                },
                 onOpenMediaFavorite = { favorite -> openMediaFavorite(favorite, returnTo = Screen.Home) },
                 onToggleMediaFavorite = { favorite ->
                     coroutineScope.launch {
@@ -1969,36 +2105,7 @@ private fun AppRoot(
                         syncRepository.syncNow()
                     }
                 },
-                onPlayEntry = { entry: WatchHistoryEntity ->
-                    val target = WatchTarget(
-                        contentKey = entry.contentKey,
-                        sourceType = entry.sourceType,
-                        title = entry.title,
-                        imageUrl = entry.imageUrl,
-                        resumeStreamUrl = entry.resumeStreamUrl,
-                        backdropUrl = entry.backdropUrl,
-                        subtitle = entry.subtitle,
-                    )
-                    // Eine Folge bekommt auch von hier aus die ganze Serie als Warteschlange - sonst
-                    // fehlten "Nächste Folge" und das Vormerken der nächsten. Kurz begrenzt: lieber
-                    // ohne Warteschlange starten als warten.
-                    coroutineScope.launch {
-                        val found = if (entry.sourceType == "SERIES_EPISODE") {
-                            withTimeoutOrNull(SERIES_LOOKUP_TIMEOUT_MS) { seriesQueueFor(target) }
-                        } else {
-                            null
-                        }
-                        val item = found?.let { (queue, index) -> queue[index] }
-                        screen = Screen.Player(
-                            streamUrl = item?.streamUrl ?: entry.resumeStreamUrl,
-                            target = item?.target ?: target,
-                            resumePositionMs = entry.positionMs.takeIf { !entry.isNextUp() && it < entry.durationMs * WATCHED_FRACTION } ?: 0L,
-                            returnTo = Screen.Home,
-                            queue = found?.first.orEmpty(),
-                            queueIndex = found?.second ?: 0,
-                        )
-                    }
-                },
+                onPlayEntry = { entry: WatchHistoryEntity -> coroutineScope.launch { playEntry(entry) } },
             )
             // Nicht neben dem Mini-Player und nicht unter dem Bildschirmschoner (der hat seine eigene).
             val festive = homePreview ?: festiveToday.takeIf { !playbackActive }
@@ -2557,7 +2664,7 @@ private fun AppRoot(
     // der Fotoansicht (Diashow ohne Tastendruck).
     val saverMinutes = appSettings.screensaverMinutes
     val saverAllowed = saverMinutes > 0 && !playbackActive && screen !is Screen.Setup && screen !is Screen.AddSource &&
-        screen !is Screen.ProblemReport && screen !is Screen.PhotoViewer
+        screen !is Screen.ProblemReport && screen !is Screen.Backup && screen !is Screen.PhotoViewer
     LaunchedEffect(saverAllowed, saverMinutes) {
         if (!saverAllowed) {
             screensaverVisible.value = false
@@ -2679,16 +2786,22 @@ private const val ACCOUNT_REFRESH_MS = 6 * 60 * 60 * 1000L
 /** Ab so vielen Tagen vor Abo-Ende erscheint der Hinweis auf der Startseite. */
 private const val ABO_NOTICE_DAYS = 14
 
-/** "Dein Anbieter-Abo läuft am 17.12.2026 ab - noch 12 Tage." - null, solange es noch länger läuft. */
-private fun aboNotice(expiresAt: Long): String? {
+/**
+ * "Dein Anbieter-Abo läuft am 17.12.2026 ab - noch 12 Tage." - null, solange es noch länger läuft. Bei
+ * mehreren Anbietern das Abo, das zuerst endet, mit dessen Namen.
+ */
+private fun aboNotice(accounts: Map<Int, XtreamRepository.AccountInfo>, providerLabel: (slot: Int) -> String?): String? {
+    val (slot, expiresAt) = accounts.entries.mapNotNull { (slot, account) -> account.expiresAt?.let { slot to it } }
+        .minByOrNull { it.second } ?: return null
+    val subject = providerLabel(slot)?.let { "Dein Abo bei „$it“" } ?: "Dein Anbieter-Abo"
     val days = ((expiresAt - System.currentTimeMillis()) / (24 * 60 * 60 * 1000L)).toInt()
     if (days > ABO_NOTICE_DAYS) return null
     val date = SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(Date(expiresAt))
     return when {
-        days < 0 -> "Dein Anbieter-Abo ist am $date abgelaufen."
-        days == 0 -> "Dein Anbieter-Abo läuft heute ab ($date)."
-        days == 1 -> "Dein Anbieter-Abo läuft morgen ab ($date)."
-        else -> "Dein Anbieter-Abo läuft am $date ab - noch $days Tage."
+        days < 0 -> "$subject ist am $date abgelaufen."
+        days == 0 -> "$subject läuft heute ab ($date)."
+        days == 1 -> "$subject läuft morgen ab ($date)."
+        else -> "$subject läuft am $date ab - noch $days Tage."
     }
 }
 
@@ -2701,13 +2814,22 @@ private suspend fun buildStatusReport(
 ): StatusReport {
     val dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY)
     val lines = mutableListOf<StatusLine>()
-    val account = repository.refreshAccountInfo()
-    if (account == null) {
-        lines += StatusLine("Anbieter", "nicht erreichbar", warn = true)
-    } else {
+    val accounts = repository.refreshAccountInfo()
+    for (provider in repository.providers.value) {
+        // Mit nur einem Anbieter ohne Namen, wie bisher.
+        val suffix = repository.providerLabel(provider.slot)?.let { " ($it)" }.orEmpty()
+        if (provider.credentials.isPlaylist) {
+            lines += StatusLine("Anbieter$suffix", "M3U-Liste")
+            continue
+        }
+        val account = accounts[provider.slot]
+        if (account == null) {
+            lines += StatusLine("Anbieter$suffix", "nicht erreichbar", warn = true)
+            continue
+        }
         val days = account.expiresAt?.let { ((it - System.currentTimeMillis()) / (24 * 60 * 60 * 1000L)).toInt() }
         lines += StatusLine(
-            "Anbieter-Konto",
+            "Anbieter-Konto$suffix",
             listOfNotNull(
                 account.status,
                 account.expiresAt?.let { "gültig bis ${dateFormat.format(Date(it))} (noch $days Tage)" } ?: "ohne Ablaufdatum",
@@ -2715,7 +2837,7 @@ private suspend fun buildStatusReport(
             warn = account.status?.equals("Active", ignoreCase = true) == false || (days != null && days <= ABO_NOTICE_DAYS),
         )
         lines += StatusLine(
-            "Verbindungen",
+            "Verbindungen$suffix",
             "${account.activeConnections ?: "?"} von ${account.maxConnections ?: "?"} belegt",
             warn = account.maxConnections != null && (account.activeConnections ?: 0) >= account.maxConnections,
         )
@@ -2827,7 +2949,7 @@ private fun remoteViewName(screen: Screen): String = when (screen) {
     is Screen.EmbySeriesDetail -> "serie"
     is Screen.PhotoViewer -> "fotos"
     is Screen.Search -> "suche"
-    Screen.Settings, Screen.ProblemReport -> "einstellungen"
+    Screen.Settings, Screen.ProblemReport, is Screen.Backup -> "einstellungen"
     is Screen.EpgGuide -> "programm"
     is Screen.Player -> "wiedergabe"
 }

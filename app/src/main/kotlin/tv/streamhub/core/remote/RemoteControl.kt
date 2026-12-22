@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import tv.streamhub.core.epg.EpgImporter
 import tv.streamhub.core.player.DispatcharrLive
+import tv.streamhub.core.provider.ProviderIds
 import tv.streamhub.core.repository.NowPlayingInfo
 import tv.streamhub.core.repository.XtreamRepository
 import tv.streamhub.core.settings.AppSettingsStore
@@ -58,14 +59,20 @@ data class OtherDevicePlayback(
     val dispatcharrChannel: String? = null,
     /** Gerätename, den der Status selbst mitbringt (Senderweiche: "Pixel 7 Pro") - null bei StreamHub-Räumen. */
     val deviceName: String? = null,
+    /** Konto beim Fernsehanbieter (TvProvider.accountKey) - null, wenn das Gerät es nicht mitteilt. */
+    val account: String? = null,
 ) {
     val roomLabel: String get() = deviceName ?: RemoteControl.roomLabel(room)
 
     /** "im Wohnzimmer", "in der Küche", "auf „Pixel 7 Pro“" - für Sätze wie "… läuft gerade X". */
     val whereText: String get() = deviceName?.let { "auf „$it“" } ?: RemoteControl.inRoom(room)
 
-    /** Belegt die eine Verbindung zum Anbieter (Emby läuft über den eigenen Server). */
-    val usesProvider: Boolean get() = kind in RemoteControl.PROVIDER_KINDS
+    /**
+     * Belegt die Verbindung zum Anbieter mit dem Konto [own] (Emby läuft über den eigenen Server). Teilt
+     * das andere Gerät sein Konto nicht mit, gilt es als dasselbe - lieber einmal zu viel gefragt.
+     */
+    fun usesAccount(own: String?): Boolean =
+        kind in RemoteControl.PROVIDER_KINDS && (account == null || own == null || account == own)
 
     /** Spielt dieselbe Live-Quelle über Dispatcharr wie [streamId] hier - dann teilen sich beide die Verbindung. */
     fun sharesChannelWith(streamId: Int?): Boolean =
@@ -204,6 +211,8 @@ class RemoteControl(
                 playback.subtitle?.let { put("untertitel", it) }
                 put("inhalt", playback.contentKey)
                 playback.streamId?.let { put("stream", it) }
+                // Die Nummern gelten nur für diesen Anbieter; andere Geräte finden ihn daran bei sich wieder.
+                accountOf(playback.contentKey)?.let { put("konto", it) }
                 // Live über Dispatcharr: dessen Kanal - wer denselben öffnet (anderes Gerät, Tondienst
                 // für den Echo), teilt sich die eine Anbieterverbindung mit diesem Gerät.
                 if (playback.kind == "LIVE_CHANNEL") DispatcharrLive.channelFor(playback.streamId)?.let { put("dispatcharr", it) }
@@ -243,18 +252,32 @@ class RemoteControl(
             val fresh = now - (text("zeit")?.toLongOrNull() ?: 0L) < PEER_FRESH_MS
             if (!fresh || text("vordergrund") != "true") return@mapNotNull null
             val kind = text("art") ?: return@mapNotNull null
+            val account = text("konto")
+            // Derselbe Anbieter liegt hier vielleicht auf einem anderen Platz - oder es gibt ihn hier nicht.
+            val slot = if (account == null) null else repository.providers.value.firstOrNull { it.accountKey == account }?.slot
             OtherDevicePlayback(
                 room = room,
                 kind = kind,
                 title = text("titel").orEmpty(),
                 subtitle = text("untertitel"),
-                contentKey = text("inhalt"),
-                streamId = text("stream")?.toIntOrNull(),
+                contentKey = text("inhalt")?.let { key ->
+                    if (account == null || ProviderIds.slotOfKey(key) == null) key else slot?.let { ProviderIds.moveKey(key, it) }
+                },
+                streamId = text("stream")?.toIntOrNull()?.let { id ->
+                    if (account == null) id else slot?.let { ProviderIds.id(it, ProviderIds.originalOf(id)) }
+                },
                 positionMs = text("position_ms")?.toLongOrNull() ?: 0L,
                 dispatcharrChannel = text("dispatcharr"),
                 deviceName = text("name")?.takeIf { it.isNotBlank() },
+                account = account,
             )
         }
+    }
+
+    /** Konto des Anbieters, von dem dieser Inhalt kommt; null = von keinem (Medienserver, Freigabe). */
+    fun accountOf(contentKey: String): String? {
+        val slot = ProviderIds.slotOfKey(contentKey) ?: return null
+        return repository.providers.value.firstOrNull { it.slot == slot }?.accountKey
     }
 
     /** Das Gerät in [room] soll seine Wiedergabe beenden - es holt den Auftrag beim Abspielen alle paar Sekunden ab. */

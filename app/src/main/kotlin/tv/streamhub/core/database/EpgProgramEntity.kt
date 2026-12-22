@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import tv.streamhub.core.provider.ProviderIds
 
 /**
  * Eine Sendung aus dem komplett vorgeladenen Programm (XMLTV des Anbieters, siehe core/epg).
@@ -44,9 +45,29 @@ interface EpgDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(programs: List<EpgProgramEntity>)
 
-    /** Nach einem vollständigen Import: alles, was dieser Import nicht mehr geliefert hat. */
-    @Query("DELETE FROM epg_programs WHERE importedAt < :importedAt")
-    suspend fun deleteImportedBefore(importedAt: Long)
+    // Nach einem vollständigen Import fällt weg, was er nicht mehr geliefert hat - getrennt nach Herkunft:
+    // Fällt einer der Anbieter aus, bleibt dessen altes Programm stehen.
+
+    @Query(
+        "DELETE FROM epg_programs WHERE importedAt < :importedAt AND epgChannelId NOT GLOB 'x:*' " +
+            "AND epgChannelId NOT GLOB '${ProviderIds.EXTRA_TEXT_GLOB}'",
+    )
+    suspend fun deleteFirstImportedBefore(importedAt: Long)
+
+    /** Weitere Anbieter (Platz 1-8, siehe ProviderIds). */
+    @Query("DELETE FROM epg_programs WHERE importedAt < :importedAt AND epgChannelId GLOB '@' || :slot || ':*'")
+    suspend fun deleteExtraImportedBefore(slot: Int, importedAt: Long)
+
+    suspend fun deleteImportedBefore(slot: Int, importedAt: Long) =
+        if (slot == ProviderIds.FIRST_SLOT) deleteFirstImportedBefore(importedAt) else deleteExtraImportedBefore(slot, importedAt)
+
+    /** Die zweite Programmquelle (core/epg/ExtraEpg), gemeinsam für alle Anbieter. */
+    @Query("DELETE FROM epg_programs WHERE importedAt < :importedAt AND epgChannelId GLOB 'x:*'")
+    suspend fun deleteAdditionalImportedBefore(importedAt: Long)
+
+    /** Kennungen, zu denen gerade Sendungen da sind. */
+    @Query("SELECT DISTINCT epgChannelId FROM epg_programs")
+    suspend fun channelIds(): List<String>
 
     @Query("DELETE FROM epg_programs WHERE endMillis < :before")
     suspend fun deleteEndedBefore(before: Long)

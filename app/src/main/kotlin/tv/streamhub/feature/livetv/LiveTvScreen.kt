@@ -51,6 +51,8 @@ import tv.streamhub.core.database.LiveChannelEntity
 import tv.streamhub.core.designsystem.ChannelLogo
 import tv.streamhub.core.designsystem.ProgressBar
 import tv.streamhub.core.designsystem.SidebarItem
+import tv.streamhub.core.provider.ProviderIds
+import tv.streamhub.feature.common.providerSections
 import tv.streamhub.core.designsystem.StreamHubFocus
 import tv.streamhub.core.designsystem.StreamHubShapes
 import tv.streamhub.core.designsystem.TvSafeArea
@@ -62,10 +64,19 @@ import tv.streamhub.feature.common.AppHeader
 import tv.streamhub.feature.common.AppSection
 import tv.streamhub.feature.common.HeaderIconButton
 import tv.streamhub.feature.common.MiniPlayerSlot
+import tv.streamhub.feature.common.MoveDirection
+import tv.streamhub.feature.common.MovingOverlay
+import tv.streamhub.feature.common.TileMoverEffects
+import tv.streamhub.feature.common.keepPosition
+import tv.streamhub.feature.common.movableTile
+import tv.streamhub.feature.common.moveKeys
+import tv.streamhub.feature.common.moveTile
+import tv.streamhub.feature.common.rememberTileMover
 import tv.streamhub.core.designsystem.ContextMenu
 import tv.streamhub.core.designsystem.MenuAction
 import tv.streamhub.core.designsystem.favoriteAction
 import tv.streamhub.core.livetv.ChannelGroup
+import tv.streamhub.core.livetv.FavoriteOrder
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -83,7 +94,7 @@ fun LiveTvScreen(
     onSearch: () -> Unit,
 ) {
     val categories by viewModel.categories.collectAsState()
-    val groups by viewModel.channelGroups.collectAsState()
+    val savedGroups by viewModel.channelGroups.collectAsState()
     val selectedCategoryId by viewModel.selectedCategoryId.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncError by viewModel.syncError.collectAsState()
@@ -95,9 +106,26 @@ fun LiveTvScreen(
     // Langes OK auf einer Kategorie: anheften oder ausblenden.
     var menuCategory by remember { mutableStateOf<LiveCategoryEntity?>(null) }
     val listPrefs by viewModel.listPrefs.collectAsState()
+    val providerLabels by viewModel.providerLabels.collectAsState()
     val sidebarFocusRequester = remember { FocusRequester() }
     val gridFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
+    // Mit Mini-Player rechts drei statt fünf Spalten.
+    val columns = if (miniPlayerTitle != null) 3 else 5
+    // Lieblingssender verschieben (langes OK → Verschieben) - Schlüssel ist die gezeigte Variante.
+    val showsFavorites = selectedCategoryId == FAVORITES_CATEGORY_ID
+    val favoriteMover = rememberTileMover(onSave = viewModel::arrangeFavorites)
+    val groups = remember(savedGroups, favoriteMover.order, showsFavorites) {
+        if (showsFavorites) FavoriteOrder.sort(savedGroups, favoriteMover.order.orEmpty()) { it.best.streamId } else savedGroups
+    }
+    TileMoverEffects(favoriteMover, saved = savedGroups.map { it.best.streamId }, shown = groups.map { it.best.streamId })
+    fun moveFavorite(direction: MoveDirection) {
+        val order = groups.map { it.best.streamId }
+        val moved = moveTile(order, favoriteMover.moving ?: return, direction, columns = columns)
+        if (moved == order) return
+        gridState.keepPosition()
+        favoriteMover.arrange(moved)
+    }
     // Nach dem Ausblenden verschwindet das fokussierte Element - ohne Ersatz sprang der Fokus in die
     // Kopfzeile. Stattdessen zurück in die Seitenleiste bzw. ins Raster (jeweils erstes Element).
     var refocus by remember { mutableStateOf<FocusRequester?>(null) }
@@ -175,10 +203,16 @@ fun LiveTvScreen(
                         onClick = { viewModel.selectCategory(FAVORITES_CATEGORY_ID) },
                     )
                 }
-                items(categories, key = { it.categoryId }) { category ->
-                    val pinned = listPrefs[ListPrefEntity.categoryKey(category.categoryId)]?.pinned == true
+                fun isPinned(category: LiveCategoryEntity) = listPrefs[ListPrefEntity.categoryKey(category.categoryId)]?.pinned == true
+                providerSections(
+                    categories = categories,
+                    labels = providerLabels,
+                    categoryId = { it.categoryId },
+                    onTop = ::isPinned,
+                    key = { it.categoryId },
+                ) { category ->
                     SidebarItem(
-                        label = if (pinned) "↑  ${category.categoryName}" else category.categoryName,
+                        label = if (isPinned(category)) "↑  ${category.categoryName}" else category.categoryName,
                         selected = category.categoryId == selectedCategoryId,
                         onClick = { viewModel.selectCategory(category.categoryId) },
                         onLongClick = { menuCategory = category },
@@ -194,7 +228,7 @@ fun LiveTvScreen(
                     syncError != null && groups.isEmpty() ->
                         Text(text = "Fehler beim Laden: $syncError", modifier = Modifier.align(Alignment.Center))
 
-                    groups.isEmpty() && selectedCategoryId == FAVORITES_CATEGORY_ID ->
+                    groups.isEmpty() && showsFavorites ->
                         Text(
                             text = "Noch keine Favoriten.\nOK auf einem Sender gedrückt halten - oder im Player „Favorit“ wählen.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -207,9 +241,8 @@ fun LiveTvScreen(
 
                     else -> LazyVerticalGrid(
                         state = gridState,
-                        modifier = Modifier.focusRequester(gridFocusRequester),
-                        // Mit Mini-Player rechts drei statt fünf Spalten.
-                        columns = GridCells.Fixed(if (miniPlayerTitle != null) 3 else 5),
+                        modifier = Modifier.focusRequester(gridFocusRequester).moveKeys(favoriteMover, ::moveFavorite),
+                        columns = GridCells.Fixed(columns),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(
@@ -229,8 +262,10 @@ fun LiveTvScreen(
                                 nowPlaying = nowPlaying[group.best.streamId],
                                 isFavorite = group.variants.any { it.streamId in favoriteIds },
                                 hasArchive = group.best.streamId in archiveCapable,
-                                onClick = { onChannelSelected(group.best) },
-                                onLongClick = { menuGroup = group },
+                                moving = group.best.streamId == favoriteMover.moving,
+                                onClick = { if (favoriteMover.moving != null) favoriteMover.finish() else onChannelSelected(group.best) },
+                                onLongClick = { if (favoriteMover.moving != null) favoriteMover.finish() else menuGroup = group },
+                                modifier = movableTile(favoriteMover, group.best.streamId),
                             )
                         }
                     }
@@ -250,8 +285,10 @@ fun LiveTvScreen(
         ContextMenu(
             title = group.displayName,
             subtitle = if (group.variants.size > 1) "${group.variants.size} Qualitätsvarianten" else null,
-            actions = listOf(
+            actions = listOfNotNull(
                 MenuAction("Ansehen", R.drawable.ic_play) { onChannelSelected(group.best) },
+                MenuAction("Verschieben", R.drawable.ic_sort) { favoriteMover.start(group.best.streamId) }
+                    .takeIf { showsFavorites && groups.size > 1 },
                 favoriteAction(group.variants.any { it.streamId in favoriteIds }) { viewModel.toggleFavorite(group) },
                 MenuAction("Sender ausblenden", R.drawable.ic_close) {
                     viewModel.hideChannel(group)
@@ -266,7 +303,7 @@ fun LiveTvScreen(
         val pinned = listPrefs[ListPrefEntity.categoryKey(category.categoryId)]?.pinned == true
         ContextMenu(
             title = category.categoryName,
-            subtitle = "Kategorie",
+            subtitle = listOfNotNull("Kategorie", providerLabels[ProviderIds.slotOf(category.categoryId)]).joinToString(" · "),
             actions = listOf(
                 MenuAction(if (pinned) "Nicht mehr oben anheften" else "Ganz nach oben", R.drawable.ic_arrow_upward) {
                     viewModel.setCategoryPinned(category, !pinned)
@@ -291,17 +328,19 @@ private fun ChannelTile(
     isFavorite: Boolean,
     /** Zurückspulbar - eigenes Archiv oder über den Zwilling in einer anderen Kategorie. */
     hasArchive: Boolean,
+    /** Wird gerade verschoben - dann liegen Pfeile und "OK" darüber. */
+    moving: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     Card(
         onClick = onClick,
-        // Langes OK = Favorit an/aus.
         onLongClick = onLongClick,
         // Fast quadratisch: Logo + Sendername + Sendungstitel + Fortschrittsbalken brauchen die
         // Höhe, bei 1.15 wurde der Balken unten abgeschnitten.
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1.02f)
             .onFocusChanged { focused = it.isFocused },
@@ -372,6 +411,7 @@ private fun ChannelTile(
                 )
             }
         }
+        if (moving) MovingOverlay(grid = true)
         }
     }
 }

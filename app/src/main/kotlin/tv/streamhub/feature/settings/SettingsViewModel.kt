@@ -4,8 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import tv.streamhub.core.database.ListPrefEntity
 import tv.streamhub.core.player.AudioOutputMode
+import tv.streamhub.core.player.SubtitleLook
+import tv.streamhub.core.provider.ProviderManager
+import tv.streamhub.core.provider.TvProvider
 import tv.streamhub.core.remote.RemoteControl
 import tv.streamhub.core.repository.XtreamRepository
+import tv.streamhub.core.security.CredentialsStore
 import tv.streamhub.core.settings.AppSettings
 import tv.streamhub.core.settings.AppSettingsStore
 import tv.streamhub.core.settings.HomeLayout
@@ -13,6 +17,7 @@ import tv.streamhub.core.sync.DEFAULT_SYNC_ADDRESS
 import tv.streamhub.core.sync.SyncRepository
 import tv.streamhub.core.sync.SyncSettings
 import tv.streamhub.core.sync.SyncSettingsStore
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -24,7 +29,32 @@ class SettingsViewModel(
     private val settingsStore: SyncSettingsStore,
     private val appSettingsStore: AppSettingsStore,
     private val xtreamRepository: XtreamRepository,
+    private val credentialsStore: CredentialsStore,
+    private val providerManager: ProviderManager,
 ) : ViewModel() {
+
+    val providers: StateFlow<List<TvProvider>> = credentialsStore.providers
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Platz des Anbieters, der gerade entfernt wird. */
+    private val _removingProvider = MutableStateFlow<Int?>(null)
+    val removingProvider: StateFlow<Int?> = _removingProvider
+
+    fun renameProvider(slot: Int, name: String) {
+        viewModelScope.launch { credentialsStore.renameProvider(slot, name) }
+    }
+
+    fun removeProvider(slot: Int) {
+        if (_removingProvider.value != null) return
+        _removingProvider.value = slot
+        viewModelScope.launch {
+            try {
+                providerManager.remove(slot)
+            } finally {
+                _removingProvider.value = null
+            }
+        }
+    }
 
     /** Ausgeblendete Kategorien zuerst, dann Sender - jeweils alphabetisch. */
     val hiddenItems: StateFlow<List<ListPrefEntity>> = xtreamRepository.observeListPrefs()
@@ -57,12 +87,20 @@ class SettingsViewModel(
         viewModelScope.launch { appSettingsStore.setScreensaverMinutes(next) }
     }
 
+    fun setSubtitleLook(look: SubtitleLook) {
+        viewModelScope.launch { appSettingsStore.setSubtitleLook(look) }
+    }
+
     fun setFestiveDecor(enabled: Boolean) {
         viewModelScope.launch { appSettingsStore.setFestiveDecor(enabled) }
     }
 
     fun setExternalPlots(enabled: Boolean) {
         viewModelScope.launch { appSettingsStore.setExternalPlots(enabled) }
+    }
+
+    fun setTvHomeRow(enabled: Boolean) {
+        viewModelScope.launch { appSettingsStore.setTvHomeRow(enabled) }
     }
 
     fun setStreamingAppShown(packageName: String, shown: Boolean) {

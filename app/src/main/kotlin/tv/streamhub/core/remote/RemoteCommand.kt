@@ -21,6 +21,8 @@ sealed interface RemoteCommand {
     data class Search(override val id: String?, val text: String) : RemoteCommand
     data class PlayMovie(override val id: String?, val title: String, val year: Int?) : RemoteCommand
     data class PlaySeries(override val id: String?, val title: String, val season: Int?, val episode: Int?) : RemoteCommand
+    /** Eintrag aus "Weiterschauen" fortsetzen - so öffnet der Startbildschirm des Fernsehers die App (WatchNextRow). */
+    data class Resume(override val id: String?, val contentKey: String) : RemoteCommand
     data class Remind(
         override val id: String?,
         val streamId: Int,
@@ -66,6 +68,7 @@ sealed interface RemoteCommand {
                 "suche" -> text("text")?.let { Search(id, it) }
                 "film" -> text("titel")?.let { PlayMovie(id, it, int("jahr")) }
                 "serie" -> text("titel")?.let { PlaySeries(id, it, int("staffel"), int("folge")) }
+                "fortsetzen" -> text("eintrag")?.let { Resume(id, it) }
                 "erinnern" -> {
                     val streamId = int("stream")
                     val start = text("start")?.toLongOrNull()

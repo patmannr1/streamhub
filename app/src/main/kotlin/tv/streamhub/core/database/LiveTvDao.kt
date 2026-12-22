@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
+import tv.streamhub.core.provider.ProviderIds
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -121,22 +122,32 @@ interface LiveTvDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun setVariantPref(pref: ChannelVariantPrefEntity)
 
+    @Query("DELETE FROM channel_variant_prefs WHERE groupKey = :groupKey")
+    suspend fun removeVariantPref(groupKey: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCategories(categories: List<LiveCategoryEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChannels(channels: List<LiveChannelEntity>)
 
-    @Query("DELETE FROM live_categories")
-    suspend fun clearCategories()
+    @Query("DELETE FROM live_categories WHERE categoryId NOT GLOB '${ProviderIds.EXTRA_TEXT_GLOB}'")
+    suspend fun clearFirstCategories()
 
-    @Query("DELETE FROM live_channels")
-    suspend fun clearChannels()
+    @Query("DELETE FROM live_categories WHERE categoryId GLOB '@' || :slot || ':*'")
+    suspend fun clearExtraCategories(slot: Int)
 
+    @Query("DELETE FROM live_channels WHERE streamId BETWEEN :from AND :to")
+    suspend fun clearChannels(from: Int, to: Int)
+
+    /**
+     * Nur den Katalog eines Anbieters austauschen (Platz [slot], siehe ProviderIds) - die der anderen
+     * bleiben stehen, auch wenn einer von ihnen gerade nicht antwortet.
+     */
     @Transaction
-    suspend fun replaceCatalog(categories: List<LiveCategoryEntity>, channels: List<LiveChannelEntity>) {
-        clearCategories()
-        clearChannels()
+    suspend fun replaceCatalog(slot: Int, categories: List<LiveCategoryEntity>, channels: List<LiveChannelEntity>) {
+        if (slot == ProviderIds.FIRST_SLOT) clearFirstCategories() else clearExtraCategories(slot)
+        ProviderIds.range(slot).let { clearChannels(it.first, it.last) }
         insertCategories(categories)
         insertChannels(channels)
     }

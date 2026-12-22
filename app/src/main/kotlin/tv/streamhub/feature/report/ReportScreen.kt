@@ -125,7 +125,7 @@ suspend fun buildProblemReport(
     syncSettingsStore: SyncSettingsStore,
     epgState: EpgImportState,
 ): String {
-    val xtream = credentialsStore.xtreamCredentials.first()
+    val providers = credentialsStore.providers.first()
     val emby = credentialsStore.embyCredentials.first()
     val share = credentialsStore.shareCredentials.first()
     val homeServer = syncSettingsStore.settings.first().address
@@ -134,14 +134,16 @@ suspend fun buildProblemReport(
         add("Gerät" to "${Build.MANUFACTURER} ${Build.MODEL}")
         add("Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}, ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()})")
         add(
-            "Eingerichtet" to listOfNotNull(
-                xtream?.let { if (it.isPlaylist) "M3U-Liste" else "IPTV-Anbieter (Xtream)" },
-                emby?.let { "Medienserver" },
-                share?.let { "Netzwerkordner" },
-                homeServer.takeIf { it.isNotBlank() }?.let { "Heimserver" },
-            ).joinToString(", ").ifEmpty { "nichts" },
+            "Eingerichtet" to (
+                providers.map { if (it.credentials.isPlaylist) "M3U-Liste" else "IPTV-Anbieter (Xtream)" } +
+                    listOfNotNull(
+                        emby?.let { "Medienserver" },
+                        share?.let { "Netzwerkordner" },
+                        homeServer.takeIf { it.isNotBlank() }?.let { "Heimserver" },
+                    )
+                ).joinToString(", ").ifEmpty { "nichts" },
         )
-        if (xtream != null) {
+        if (providers.isNotEmpty()) {
             add("Sender" to (runCatching { repository.channelCount().toString() }.getOrNull() ?: "unbekannt"))
             add("Fernsehprogramm" to describeEpg(epgState))
         }
@@ -154,7 +156,8 @@ suspend fun buildProblemReport(
         crash = EventLog.lastCrash()?.let { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.GERMANY).format(Date(it.at)) to it.text },
         log = EventLog.recentLocal(REPORT_LOG_ENTRIES),
         secrets = ProblemReport.secretsOf(
-            xtream?.serverUrl, xtream?.username, xtream?.password, xtream?.playlistUrl, xtream?.epgUrl,
+            *providers.flatMap { (_, access) -> listOf(access.serverUrl, access.username, access.password, access.playlistUrl, access.epgUrl) }
+                .toTypedArray(),
             emby?.serverUrl, emby?.username, emby?.password,
             share?.address, share?.username, share?.password,
             homeServer,

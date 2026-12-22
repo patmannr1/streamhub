@@ -40,6 +40,9 @@ interface ReminderDao {
     @Query("DELETE FROM reminders WHERE `key` = :key")
     suspend fun delete(key: String)
 
+    @Query("DELETE FROM reminders WHERE streamId BETWEEN :from AND :to")
+    suspend fun deleteOf(from: Int, to: Int)
+
     /** Verpasste Erinnerungen (App war aus) räumen sich so selbst weg. */
     @Query("DELETE FROM reminders WHERE startMillis < :before")
     suspend fun deleteBefore(before: Long)

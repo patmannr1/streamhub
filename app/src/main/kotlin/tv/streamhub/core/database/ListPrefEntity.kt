@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.Flow
  */
 @Entity(tableName = "list_prefs")
 data class ListPrefEntity(
-    /** "cat:{categoryId}", "ch:{groupKey}" (Sender als Ganzes, alle Qualitätsvarianten) oder "team:{Vereinsschlüssel}". */
+    /** "cat:{categoryId}", "ch:{groupKey}" (Sender als Ganzes, alle Qualitätsvarianten), "team:{Vereinsschlüssel}" oder [FAVORITE_ORDER_KEY]. */
     @PrimaryKey val key: String,
     val hidden: Boolean,
     /** Nur Kategorien: ganz oben in der Seitenleiste. */
@@ -32,6 +32,9 @@ data class ListPrefEntity(
         /** Lieblingsverein der Sport-Übersicht ("team:hamburger") - pinned = Favorit, label = Name. */
         const val TEAM_PREFIX = "team:"
         fun teamKey(teamKey: String) = "$TEAM_PREFIX$teamKey"
+
+        /** Reihenfolge der Lieblingssender - label = ihre streamIds (siehe FavoriteOrder), nie hidden/pinned. */
+        const val FAVORITE_ORDER_KEY = "order:favorites"
     }
 }
 
@@ -48,4 +51,8 @@ interface ListPrefDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(pref: ListPrefEntity)
+
+    /** Nur beim Entfernen eines Anbieters - sonst bleiben die Zeilen für den Geräteabgleich stehen. */
+    @Query("DELETE FROM list_prefs WHERE `key` = :key")
+    suspend fun delete(key: String)
 }

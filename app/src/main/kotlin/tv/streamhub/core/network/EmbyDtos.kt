@@ -46,6 +46,29 @@ data class EmbyItemDto(
     @SerialName("RemoteTrailers") val remoteTrailers: List<EmbyRemoteTrailerDto> = emptyList(),
     /** Nutzerbezogener Stand (gesehen/Fortsetzen-Punkt) - von /Users/{id}/Items standardmäßig mitgeliefert. */
     @SerialName("UserData") val userData: EmbyUserDataDto? = null,
+    /** Nur auf Anfrage (Fields=Chapters): Kapitel samt der Marken für den Vorspann, siehe IntroSpan. */
+    @SerialName("Chapters") val chapters: List<EmbyChapterDto>? = null,
+)
+
+@Serializable
+data class EmbyChapterDto(
+    @SerialName("StartPositionTicks") val startPositionTicks: Long? = null,
+    /** "Chapter", "IntroStart", "IntroEnd" oder "CreditsStart"; Jellyfin kennt das Feld nicht. */
+    @SerialName("MarkerType") val markerType: String? = null,
+)
+
+/** Antwort von Jellyfins /MediaSegments/{id} (ab 10.10). */
+@Serializable
+data class JellyfinSegmentsResponse(
+    @SerialName("Items") val items: List<JellyfinSegmentDto> = emptyList(),
+)
+
+@Serializable
+data class JellyfinSegmentDto(
+    /** "Intro", "Outro", "Recap", "Preview", "Commercial" oder "Unknown". */
+    @SerialName("Type") val type: String? = null,
+    @SerialName("StartTicks") val startTicks: Long? = null,
+    @SerialName("EndTicks") val endTicks: Long? = null,
 )
 
 @Serializable

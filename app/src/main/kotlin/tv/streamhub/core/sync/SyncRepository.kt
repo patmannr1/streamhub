@@ -13,6 +13,8 @@ import tv.streamhub.core.database.SyncDao
 import tv.streamhub.core.database.SyncTombstoneEntity
 import tv.streamhub.core.database.WatchHistoryDao
 import tv.streamhub.core.database.WatchHistoryEntity
+import tv.streamhub.core.provider.ProviderIds
+import tv.streamhub.core.provider.TvProvider
 import tv.streamhub.core.security.CredentialsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +26,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.security.MessageDigest
 
 private const val TAG = "StreamHubSync"
 
@@ -84,6 +85,8 @@ sealed interface SyncState {
  * Fernsehern im selben Haushalt richtig: derselbe Film läuft nicht gleichzeitig an zwei Geräten,
  * und wenn doch, ist der zuletzt gesehene Stand der gewollte.
  *
+ * Jeder Fernsehanbieter hat dort seinen eigenen Bereich, siehe [SyncSpace].
+ *
  * Emby-Inhalte brauchen das nicht - deren Gesehen-Status und Fortsetzen-Punkt führt der
  * Emby-Server selbst (siehe EmbyRepository.reportPlayback*). Hier geht es um die Startseiten-
  * Zeilen und um alles, was von Xtream kommt.
@@ -115,13 +118,14 @@ class SyncRepository(
         // Ohne Heimserver (ab Werk) gibt es nichts abzugleichen - das ist kein Fehler.
         if (!settings.enabled || !settings.hasServer) return SyncState.Idle
         // Ohne Konto gibt es keinen Schlüsselraum - vor dem Einrichten ist nichts abzugleichen.
-        if (credentialsStore.xtreamCredentials.first() == null) return SyncState.Idle
+        val providers = credentialsStore.providers.first()
+        if (providers.isEmpty()) return SyncState.Idle
         val address = RedisClient.parseAddress(settings.address)
             ?: return fail("Adresse „${settings.address}\" ist keine gültige Angabe")
 
         _state.value = SyncState.Running
         return withContext(Dispatchers.IO) {
-            runCatching { RedisClient(address.first, address.second).use { merge(it) } }
+            runCatching { RedisClient(address.first, address.second).use { merge(it, providers) } }
                 .fold(
                     onSuccess = { it },
                     onFailure = { e ->
@@ -132,32 +136,33 @@ class SyncRepository(
         }
     }
 
+    /** [block] ausführen, solange kein Abgleich läuft - er schriebe sonst zurück, was hier gelöscht wird. */
+    suspend fun <T> paused(block: suspend () -> T): T = mutex.withLock { block() }
+
     private fun fail(message: String): SyncState.Failure =
         SyncState.Failure(System.currentTimeMillis(), message).also { _state.value = it }
 
-    private suspend fun merge(redis: RedisClient): SyncState {
-        val prefix = keyPrefix()
+    private suspend fun merge(redis: RedisClient, providers: List<TvProvider>): SyncState {
         var pulled = 0
         var pushed = 0
-
-        pulled += mergeHistory(redis, "$prefix:history").also { pushed += it.second }.first
-        val favorites = mergeFavorites(redis, "$prefix:favorites")
-        pulled += favorites.first
-        pushed += favorites.second
-        val variants = mergeVariants(redis, "$prefix:variants")
-        pulled += variants.first
-        pushed += variants.second
-        val mediaFavorites = mergeMediaFavorites(redis, "$prefix:mediafavorites")
-        pulled += mediaFavorites.first
-        pushed += mediaFavorites.second
-        val listPrefs = mergeListPrefs(redis, "$prefix:listprefs")
-        pulled += listPrefs.first
-        pushed += listPrefs.second
+        for (provider in providers) {
+            val space = SyncSpace(provider, providers)
+            val secrets = secretReplacements(provider)
+            val parts = listOf(
+                mergeHistory(redis, space, secrets),
+                mergeFavorites(redis, space),
+                mergeVariants(redis, space),
+                mergeMediaFavorites(redis, space, secrets),
+                mergeListPrefs(redis, space),
+            )
+            pulled += parts.sumOf { it.first }
+            pushed += parts.sumOf { it.second }
+        }
 
         syncDao.deleteOldTombstones(System.currentTimeMillis() - TOMBSTONE_TTL_MS)
         // Welche Live-Quelle in Dispatcharr welcher Kanal ist - darf den Abgleich nicht reißen.
         runCatching { DispatcharrLive.refresh(redis) }.onFailure { Log.w(TAG, "Dispatcharr-Zuordnung nicht gelesen", it) }
-        Log.i(TAG, "Abgleich fertig: $pulled übernommen, $pushed gesendet (Schlüssel $prefix)")
+        Log.i(TAG, "Abgleich fertig: $pulled übernommen, $pushed gesendet (${providers.size} Anbieter)")
         return SyncState.Success(System.currentTimeMillis(), pulled, pushed).also { _state.value = it }
     }
 
@@ -171,14 +176,23 @@ class SyncRepository(
      * Hostnamen steckt. Dass beide Geräte dasselbe Konto nutzen, garantiert der Schlüssel-Präfix:
      * er wird aus Server und Benutzername gebildet.
      */
-    private suspend fun secretReplacements(): List<Pair<String, String>> {
-        val creds = credentialsStore.xtreamCredentials.first()
-        return listOfNotNull(
-            creds?.password?.takeIf { it.isNotEmpty() }?.let { it to "{P}" },
-            creds?.username?.takeIf { it.isNotEmpty() }?.let { it to "{U}" },
-            embyToken()?.takeIf { it.isNotEmpty() }?.let { it to "{K}" },
-        )
+    private fun secretReplacements(provider: TvProvider): List<Pair<String, String>> = listOfNotNull(
+        provider.credentials.password.takeIf { it.isNotEmpty() }?.let { it to "{P}" },
+        provider.credentials.username.takeIf { it.isNotEmpty() }?.let { it to "{U}" },
+        embyToken()?.takeIf { it.isNotEmpty() }?.let { it to "{K}" },
+    )
+
+    /**
+     * Anderswo entfernt. Was in den Bereichen aller Anbieter liegt, braucht dafür auch hier einen
+     * Grabstein - sonst käme es gleich darauf aus dem nächsten Bereich zurück.
+     */
+    private suspend fun rememberDeletion(space: SyncSpace, kind: String, key: String, deletedAt: Long) {
+        if (space.isShared(key)) syncDao.addTombstone(SyncTombstoneEntity(kind, key, deletedAt))
     }
+
+    /** Grabsteine dieses Bereichs: Schlüssel in der Ablage → Zeitpunkt. */
+    private suspend fun tombstones(space: SyncSpace, kind: String): Map<String, Long> =
+        syncDao.tombstones(kind).mapNotNull { stone -> space.remoteKey(stone.key)?.let { it to stone.deletedAt } }.toMap()
 
     private fun String.redact(pairs: List<Pair<String, String>>): String =
         pairs.fold(this) { url, (secret, placeholder) -> url.replace(secret, placeholder) }
@@ -187,22 +201,23 @@ class SyncRepository(
         pairs.fold(this) { url, (secret, placeholder) -> url.replace(placeholder, secret) }
 
     /** @return übernommen zu gesendet */
-    private suspend fun mergeHistory(redis: RedisClient, key: String): Pair<Int, Int> {
-        val secrets = secretReplacements()
+    private suspend fun mergeHistory(redis: RedisClient, space: SyncSpace, secrets: List<Pair<String, String>>): Pair<Int, Int> {
+        val key = "${space.prefix}:history"
         val remote = redis.hgetAll(key).mapNotNull { (field, raw) ->
             runCatching { field to json.decodeFromString<HistoryDto>(raw) }.getOrNull()
         }.toMap()
-        val local = watchHistoryDao.all().associateBy { it.contentKey }
-        val tombstones = syncDao.tombstones(SyncTombstoneEntity.KIND_HISTORY)
-            .associate { it.key to it.deletedAt }
+        val local = watchHistoryDao.all().mapNotNull { mine -> space.remoteKey(mine.contentKey)?.let { it to mine } }.toMap()
+        val tombstones = tombstones(space, SyncTombstoneEntity.KIND_HISTORY)
 
         var pulled = 0
-        remote.forEach { (contentKey, dto) ->
-            val mine = local[contentKey]
+        remote.forEach { (field, dto) ->
+            val contentKey = space.localKey(field) ?: return@forEach
+            val mine = local[field]
             // Gegen den jüngsten lokalen Stand prüfen - Eintrag oder Grabstein.
-            val localAt = maxOf(mine?.updatedAt ?: -1L, tombstones[contentKey] ?: -1L)
+            val localAt = maxOf(mine?.updatedAt ?: -1L, tombstones[field] ?: -1L)
             if (dto.updatedAt <= localAt) return@forEach
             if (dto.deleted) {
+                rememberDeletion(space, SyncTombstoneEntity.KIND_HISTORY, contentKey, dto.updatedAt)
                 if (mine != null) {
                     watchHistoryDao.delete(contentKey)
                     pulled++
@@ -254,20 +269,23 @@ class SyncRepository(
         return pulled to toPush.size
     }
 
-    private suspend fun mergeFavorites(redis: RedisClient, key: String): Pair<Int, Int> {
+    /** Hier zählen [remote] und [local] nach der Nummer beim Anbieter. */
+    private suspend fun mergeFavorites(redis: RedisClient, space: SyncSpace): Pair<Int, Int> {
+        val key = "${space.prefix}:favorites"
         val remote = redis.hgetAll(key).mapNotNull { (field, raw) ->
             val streamId = field.toIntOrNull() ?: return@mapNotNull null
             runCatching { streamId to json.decodeFromString<FavoriteDto>(raw) }.getOrNull()
         }.toMap()
-        val local = liveTvDao.favoriteEntries().associateBy { it.streamId }
+        val local = liveTvDao.favoriteEntries().mapNotNull { mine -> space.remoteId(mine.streamId)?.let { it to mine } }.toMap()
         val tombstones = syncDao.tombstones(SyncTombstoneEntity.KIND_FAVORITE)
-            .mapNotNull { stone -> stone.key.toIntOrNull()?.let { it to stone.deletedAt } }
+            .mapNotNull { stone -> stone.key.toIntOrNull()?.let(space::remoteId)?.let { it to stone.deletedAt } }
             .toMap()
 
         var pulled = 0
-        remote.forEach { (streamId, dto) ->
-            val mineAt = local[streamId]?.addedAt
-            val deletedAt = tombstones[streamId]
+        remote.forEach { (original, dto) ->
+            val streamId = space.localId(original) ?: return@forEach
+            val mineAt = local[original]?.addedAt
+            val deletedAt = tombstones[original]
             // Gegen den jüngsten lokalen Stand prüfen - egal ob der ein Eintrag oder ein Grabstein ist.
             val localAt = maxOf(mineAt ?: -1L, deletedAt ?: -1L)
             if (dto.updatedAt <= localAt) return@forEach
@@ -300,20 +318,22 @@ class SyncRepository(
     }
 
     /** Wie [mergeFavorites], nur mit Textschlüsseln ("vod:12", "emby:ab3f…") und Titel/Bild dabei. */
-    private suspend fun mergeMediaFavorites(redis: RedisClient, key: String): Pair<Int, Int> {
-        val secrets = secretReplacements()
+    private suspend fun mergeMediaFavorites(redis: RedisClient, space: SyncSpace, secrets: List<Pair<String, String>>): Pair<Int, Int> {
+        val key = "${space.prefix}:mediafavorites"
         val remote = redis.hgetAll(key).mapNotNull { (field, raw) ->
             runCatching { field to json.decodeFromString<MediaFavoriteDto>(raw) }.getOrNull()
         }.toMap()
-        val local = mediaFavoriteDao.all().associateBy { it.key }
-        val tombstones = syncDao.tombstones(SyncTombstoneEntity.KIND_MEDIA_FAVORITE).associate { it.key to it.deletedAt }
+        val local = mediaFavoriteDao.all().mapNotNull { mine -> space.remoteKey(mine.key)?.let { it to mine } }.toMap()
+        val tombstones = tombstones(space, SyncTombstoneEntity.KIND_MEDIA_FAVORITE)
 
         var pulled = 0
-        remote.forEach { (favKey, dto) ->
-            val mineAt = local[favKey]?.addedAt
-            val localAt = maxOf(mineAt ?: -1L, tombstones[favKey] ?: -1L)
+        remote.forEach { (field, dto) ->
+            val favKey = space.localKey(field) ?: return@forEach
+            val mineAt = local[field]?.addedAt
+            val localAt = maxOf(mineAt ?: -1L, tombstones[field] ?: -1L)
             if (dto.updatedAt <= localAt) return@forEach
             if (dto.deleted) {
+                rememberDeletion(space, SyncTombstoneEntity.KIND_MEDIA_FAVORITE, favKey, dto.updatedAt)
                 if (mineAt != null) {
                     mediaFavoriteDao.delete(favKey)
                     pulled++
@@ -323,7 +343,7 @@ class SyncRepository(
                     MediaFavoriteEntity(
                         key = favKey,
                         kind = dto.kind,
-                        refId = dto.refId,
+                        refId = if (space.isShared(favKey)) dto.refId else favKey.substringAfter(':'),
                         title = dto.title,
                         imageUrl = dto.imageUrl?.restore(secrets),
                         embyType = dto.embyType,
@@ -342,7 +362,7 @@ class SyncRepository(
                     MediaFavoriteDto(
                         updatedAt = mine.addedAt,
                         kind = mine.kind,
-                        refId = mine.refId,
+                        refId = if (space.isShared(favKey)) mine.refId else favKey.substringAfter(':'),
                         title = mine.title,
                         // Anbieter-Bilder sind normalerweise öffentlich - falls ein Panel sie doch
                         // über eine Adresse mit Zugangsdaten ausliefert, gehen diese nicht mit raus.
@@ -363,55 +383,50 @@ class SyncRepository(
     }
 
     /** Ausblenden/Anheften: Zeilen bleiben beim Zurücknehmen bestehen, deshalb reicht "jüngerer gewinnt". */
-    private suspend fun mergeListPrefs(redis: RedisClient, key: String): Pair<Int, Int> {
+    private suspend fun mergeListPrefs(redis: RedisClient, space: SyncSpace): Pair<Int, Int> {
+        val key = "${space.prefix}:listprefs"
         val remote = redis.hgetAll(key).mapNotNull { (field, raw) ->
             runCatching { field to json.decodeFromString<ListPrefDto>(raw) }.getOrNull()
         }.toMap()
-        val local = listPrefDao.all().associateBy { it.key }
+        val local = listPrefDao.all().mapNotNull { mine -> space.remoteKey(mine.key)?.let { it to mine } }.toMap()
 
         var pulled = 0
-        remote.forEach { (prefKey, dto) ->
-            val mine = local[prefKey]
+        remote.forEach { (field, dto) ->
+            val prefKey = space.localKey(field) ?: return@forEach
+            val mine = local[field]
             if (mine == null || dto.updatedAt > mine.updatedAt) {
-                listPrefDao.upsert(ListPrefEntity(prefKey, dto.hidden, dto.pinned, dto.label, dto.updatedAt))
+                listPrefDao.upsert(ListPrefEntity(prefKey, dto.hidden, dto.pinned, space.localLabel(prefKey, dto.label), dto.updatedAt))
                 pulled++
             }
         }
-        val toPush = local.filterValues { mine -> (remote[mine.key]?.updatedAt ?: -1L) < mine.updatedAt }
-            .mapValues { (_, mine) -> json.encodeToString(ListPrefDto(mine.updatedAt, mine.hidden, mine.pinned, mine.label)) }
+        val toPush = local.filter { (field, mine) -> (remote[field]?.updatedAt ?: -1L) < mine.updatedAt }
+            .mapValues { (_, mine) ->
+                json.encodeToString(ListPrefDto(mine.updatedAt, mine.hidden, mine.pinned, space.remoteLabel(mine.key, mine.label)))
+            }
         redis.hset(key, toPush)
         return pulled to toPush.size
     }
 
-    private suspend fun mergeVariants(redis: RedisClient, key: String): Pair<Int, Int> {
+    private suspend fun mergeVariants(redis: RedisClient, space: SyncSpace): Pair<Int, Int> {
+        val key = "${space.prefix}:variants"
         val remote = redis.hgetAll(key).mapNotNull { (field, raw) ->
             runCatching { field to json.decodeFromString<VariantDto>(raw) }.getOrNull()
         }.toMap()
-        val local = liveTvDao.variantPrefs().associateBy { it.groupKey }
+        val local = liveTvDao.variantPrefs().mapNotNull { mine -> space.remoteText(mine.groupKey)?.let { it to mine } }.toMap()
 
         var pulled = 0
-        remote.forEach { (groupKey, dto) ->
-            val mine = local[groupKey]
+        remote.forEach { (field, dto) ->
+            val mine = local[field]
+            val streamId = space.localId(dto.streamId) ?: return@forEach
             if (mine == null || dto.updatedAt > mine.updatedAt) {
-                liveTvDao.setVariantPref(ChannelVariantPrefEntity(groupKey, dto.streamId, dto.updatedAt))
+                liveTvDao.setVariantPref(ChannelVariantPrefEntity(space.localText(field), streamId, dto.updatedAt))
                 pulled++
             }
         }
 
-        val toPush = local.filterValues { mine -> (remote[mine.groupKey]?.updatedAt ?: -1L) < mine.updatedAt }
-            .mapValues { (_, mine) -> json.encodeToString(VariantDto(mine.updatedAt, mine.streamId)) }
+        val toPush = local.filter { (field, mine) -> (remote[field]?.updatedAt ?: -1L) < mine.updatedAt }
+            .mapValues { (_, mine) -> json.encodeToString(VariantDto(mine.updatedAt, ProviderIds.originalOf(mine.streamId))) }
         redis.hset(key, toPush)
         return pulled to toPush.size
-    }
-
-    /**
-     * Schlüssel-Präfix je Xtream-Konto. So kollidieren zwei Konten (oder zwei Haushalte an
-     * derselben Redis-Instanz) nicht, und der Abgleich bleibt nachvollziehbar.
-     */
-    private suspend fun keyPrefix(): String {
-        val creds = credentialsStore.xtreamCredentials.first()
-        val seed = "${creds?.serverUrl.orEmpty()}|${creds?.username.orEmpty()}"
-        val digest = MessageDigest.getInstance("SHA-1").digest(seed.toByteArray(Charsets.UTF_8))
-        return "streamhub:" + digest.take(6).joinToString("") { "%02x".format(it) }
     }
 }

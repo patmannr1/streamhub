@@ -28,18 +28,18 @@ class EpgImportWorker(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result {
         val app = applicationContext as StreamHubApplication
         val force = inputData.getBoolean(KEY_FORCE, false)
-        if (!force && !app.epgImporter.isStale()) return Result.success()
-        val credentials = app.credentialsStore.xtreamCredentials.first() ?: return Result.success()
-        // M3U-Liste ohne Programmadresse: es gibt nichts zu holen.
-        if (credentials.isPlaylist && credentials.epgUrl.isNullOrBlank()) return Result.success()
+        val providers = app.credentialsStore.providers.first()
+        // Eine M3U-Liste ohne Programmadresse zählt nicht mit: bei ihr gibt es nichts zu holen.
+        if (providers.none { !it.credentials.isPlaylist || !it.credentials.epgUrl.isNullOrBlank() }) return Result.success()
+        if (!force && !app.epgImporter.isStale(providers)) return Result.success()
 
         val repository = app.xtreamRepository
-        if (!repository.isBound) repository.bind(credentials)
+        if (!repository.isBound) repository.bind(providers)
         // Die EPG-Kennungen stehen in der Senderliste - nach dem Update auf diese Version fehlen sie,
         // bis die Liste einmal neu geladen wurde. Nachts gleich mit auffrischen.
         repository.syncLiveCatalogIfStale(CATALOG_MAX_AGE_MS)
 
-        return app.epgImporter.import(credentials, force).fold(
+        return app.epgImporter.import(providers, force).fold(
             onSuccess = {
                 // Frisches Programm gleich für Hermes bereitlegen ("Was kommt heute Abend?").
                 app.remoteControl.exportIfNeeded()
@@ -79,20 +79,27 @@ class EpgImportWorker(context: Context, params: WorkerParameters) : CoroutineWor
         }
 
         /** Beim App-Start: nur wenn der Vorrat veraltet ist (prüft der Worker selbst). */
-        fun runSoonIfStale(context: Context) = enqueueNow(context, force = false, delaySeconds = START_DELAY_S)
+        fun runSoonIfStale(context: Context) =
+            enqueueNow(context, force = false, delaySeconds = START_DELAY_S, policy = ExistingWorkPolicy.KEEP)
+
+        /** Anbieter hinzugekommen: sofort, aber nur für ihn - das frische Programm der anderen bleibt stehen. */
+        fun runMissingNow(context: Context) =
+            enqueueNow(context, force = false, delaySeconds = 0L, policy = ExistingWorkPolicy.REPLACE)
 
         /** Knopf in den Einstellungen. */
-        fun runNow(context: Context) = enqueueNow(context, force = true, delaySeconds = 0L)
+        fun runNow(context: Context) =
+            enqueueNow(context, force = true, delaySeconds = 0L, policy = ExistingWorkPolicy.REPLACE)
 
-        private fun enqueueNow(context: Context, force: Boolean, delaySeconds: Long) {
+        /**
+         * Ein ausdrücklicher Auftrag ersetzt ([ExistingWorkPolicy.REPLACE]) einen wartenden
+         * automatischen; läuft schon ein Import, wartet der neue im Importer, bis der alte aufhört.
+         */
+        private fun enqueueNow(context: Context, force: Boolean, delaySeconds: Long, policy: ExistingWorkPolicy) {
             val request = OneTimeWorkRequestBuilder<EpgImportWorker>()
                 .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
                 .setConstraints(networkConstraint)
                 .setInputData(workDataOf(KEY_FORCE to force))
                 .build()
-            // Ein ausdrücklicher Auftrag ersetzt einen noch wartenden automatischen; ein laufender
-            // Import wird davon nicht abgebrochen, der zweite wartet im Importer auf ihn.
-            val policy = if (force) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
             WorkManager.getInstance(context).enqueueUniqueWork(WORK_NOW, policy, request)
         }
 

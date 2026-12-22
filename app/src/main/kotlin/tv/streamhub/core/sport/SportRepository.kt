@@ -105,7 +105,7 @@ class SportRepository(
             candidates = candidates.map { it.first },
             now = now,
             favoriteTeamKeys = favorites,
-            channelKey = { ChannelGrouping.groupKey(it.name) },
+            channelKey = { ChannelGrouping.groupKey(it) },
             channelOrder = channelOrder(preferred),
         )
         // Verpasst nur, was sich aus dem Archiv abspielen lässt (eigenes oder das eines Zwillings).

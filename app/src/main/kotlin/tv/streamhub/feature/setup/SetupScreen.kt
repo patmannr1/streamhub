@@ -38,6 +38,7 @@ import tv.streamhub.feature.phone.rememberPhoneLink
  *
  * [initialSource]: direkt diese Quelle (aus den Einstellungen "später hinzufügen"); null = Auswahl.
  * [onCancel]: Zurück verlässt die Einrichtung (null beim ersten Start - dann beendet Zurück die App).
+ * [onRestoreBackup]: Sicherung von einem anderen Gerät einspielen (null = nicht anbieten).
  */
 @Composable
 fun SetupScreen(
@@ -45,6 +46,7 @@ fun SetupScreen(
     onLoginSuccess: (SetupSource) -> Unit,
     initialSource: SetupSource? = null,
     onCancel: (() -> Unit)? = null,
+    onRestoreBackup: (() -> Unit)? = null,
 ) {
     var source by rememberSaveable { mutableStateOf(initialSource) }
     val uiState by viewModel.uiState.collectAsState()
@@ -69,6 +71,7 @@ fun SetupScreen(
 
     val phonePages = viewModel.phonePages
     LaunchedEffect(source) { phonePages.preselected = source }
+    LaunchedEffect(onRestoreBackup != null) { phonePages.mentionBackup = onRestoreBackup != null }
     val phoneLink = rememberPhoneLink(phonePages)
 
     Row(
@@ -78,7 +81,8 @@ fun SetupScreen(
     ) {
         Column(
             modifier = Modifier.width(520.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            // Die Auswahl hat eine Zeile mehr als die Formulare - auf 540 dp Höhe zählt jeder Abstand.
+            verticalArrangement = Arrangement.spacedBy(if (source == null) 10.dp else 16.dp),
         ) {
             Text(
                 text = "STREAMHUB",
@@ -92,6 +96,7 @@ fun SetupScreen(
                         viewModel.reset()
                         source = it
                     },
+                    onRestoreBackup = onRestoreBackup,
                 )
                 SetupSource.IPTV -> IptvForm(viewModel, uiState)
                 SetupSource.PLAYLIST -> PlaylistForm(viewModel, uiState)
@@ -109,7 +114,7 @@ fun SetupScreen(
 }
 
 @Composable
-private fun SourceChoice(onPick: (SetupSource) -> Unit) {
+private fun SourceChoice(onPick: (SetupSource) -> Unit, onRestoreBackup: (() -> Unit)?) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -142,6 +147,16 @@ private fun SourceChoice(onPick: (SetupSource) -> Unit) {
         hint = "Filme, Serien und Musik direkt aus einer Windows- oder NAS-Freigabe – ohne Medienserver",
         onClick = { onPick(SetupSource.SHARE) },
     )
+    if (onRestoreBackup != null) {
+        Button(
+            onClick = onRestoreBackup,
+            colors = StreamHubButtons.secondary(),
+            shape = StreamHubButtons.shape(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "Sicherung von einem anderen Gerät einspielen", style = MaterialTheme.typography.titleMedium)
+        }
+    }
 }
 
 @Composable
@@ -161,14 +176,15 @@ private fun ChoiceButton(title: String, hint: String, onClick: () -> Unit, modif
 
 @Composable
 private fun IptvForm(viewModel: SetupViewModel, uiState: SetupUiState) {
-    var serverUrl by rememberSaveable { mutableStateOf("") }
-    var username by rememberSaveable { mutableStateOf("") }
+    val editing = viewModel.editing?.credentials
+    var serverUrl by rememberSaveable { mutableStateOf(editing?.serverUrl.orEmpty()) }
+    var username by rememberSaveable { mutableStateOf(editing?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
     FormHeader(
-        title = "IPTV-Anbieter",
-        text = "Xtream-Codes-Zugangsdaten deines Anbieters eingeben.",
+        title = if (editing == null) "IPTV-Anbieter" else "Zugang ändern",
+        text = if (editing == null) "Xtream-Codes-Zugangsdaten deines Anbieters eingeben." else CHANGE_ACCESS_HINT,
     )
-    LabeledField(label = "Server-Adresse (z. B. http://server:port)", value = serverUrl, onValueChange = { serverUrl = it })
+    LabeledField(label = "Server-Adresse (z. B. http://server:port)", value = serverUrl, onValueChange = { serverUrl = it }, first = true)
     LabeledField(label = "Benutzername", value = username, onValueChange = { username = it })
     LabeledField(label = "Passwort", value = password, onValueChange = { password = it }, isPassword = true)
     SubmitRow(uiState, label = "Anmelden") { viewModel.submitIptv(serverUrl, username, password) }
@@ -176,14 +192,19 @@ private fun IptvForm(viewModel: SetupViewModel, uiState: SetupUiState) {
 
 @Composable
 private fun PlaylistForm(viewModel: SetupViewModel, uiState: SetupUiState) {
-    var playlistUrl by rememberSaveable { mutableStateOf("") }
-    var epgUrl by rememberSaveable { mutableStateOf("") }
+    val editing = viewModel.editing?.credentials
+    var playlistUrl by rememberSaveable { mutableStateOf(editing?.playlistUrl.orEmpty()) }
+    var epgUrl by rememberSaveable { mutableStateOf(editing?.epgUrl.orEmpty()) }
     FormHeader(
-        title = "M3U-Wiedergabeliste",
-        text = "Adresse der Senderliste (M3U) und, falls vorhanden, des Programms (XMLTV). " +
-            "Nennt die Liste ihr Programm selbst, kann das zweite Feld leer bleiben.",
+        title = if (editing == null) "M3U-Wiedergabeliste" else "Zugang ändern",
+        text = if (editing == null) {
+            "Adresse der Senderliste (M3U) und, falls vorhanden, des Programms (XMLTV). " +
+                "Nennt die Liste ihr Programm selbst, kann das zweite Feld leer bleiben."
+        } else {
+            CHANGE_ACCESS_HINT
+        },
     )
-    LabeledField(label = "Adresse der Liste (http://…/liste.m3u)", value = playlistUrl, onValueChange = { playlistUrl = it })
+    LabeledField(label = "Adresse der Liste (http://…/liste.m3u)", value = playlistUrl, onValueChange = { playlistUrl = it }, first = true)
     LabeledField(label = "Programm-Adresse (optional, http://…/epg.xml.gz)", value = epgUrl, onValueChange = { epgUrl = it })
     SubmitRow(uiState, label = "Liste laden") { viewModel.submitPlaylist(playlistUrl, epgUrl) }
 }
@@ -198,7 +219,7 @@ private fun ShareForm(viewModel: SetupViewModel, uiState: SetupUiState) {
         text = "Rechner und Freigabe, wahlweise mit Unterordner – z. B. 192.168.1.20/filme oder " +
             "nas/video/kinder. Ohne Benutzer wird als Gast angemeldet.",
     )
-    LabeledField(label = "Rechner/Freigabe (z. B. 192.168.1.20/filme)", value = address, onValueChange = { address = it })
+    LabeledField(label = "Rechner/Freigabe (z. B. 192.168.1.20/filme)", value = address, onValueChange = { address = it }, first = true)
     LabeledField(label = "Benutzername (leer = Gast)", value = username, onValueChange = { username = it })
     LabeledField(label = "Passwort", value = password, onValueChange = { password = it }, isPassword = true)
     SubmitRow(uiState, label = "Verbinden") { viewModel.submitShare(address, username, password) }
@@ -213,11 +234,16 @@ private fun MediaServerForm(viewModel: SetupViewModel, uiState: SetupUiState) {
         title = "Medienserver (Emby oder Jellyfin)",
         text = "Adresse deines Emby- oder Jellyfin-Servers im Heimnetz und dein Benutzer dort. Welcher es ist, erkennt die App selbst.",
     )
-    LabeledField(label = "Server-Adresse (z. B. 192.168.1.20:8096)", value = serverUrl, onValueChange = { serverUrl = it })
+    LabeledField(label = "Server-Adresse (z. B. 192.168.1.20:8096)", value = serverUrl, onValueChange = { serverUrl = it }, first = true)
     LabeledField(label = "Benutzername", value = username, onValueChange = { username = it })
     LabeledField(label = "Passwort (leer lassen, wenn keins vergeben ist)", value = password, onValueChange = { password = it }, isPassword = true)
     SubmitRow(uiState, label = "Verbinden") { viewModel.submitMediaServer(serverUrl, username, password) }
 }
+
+/** Ein anderer Anbieter hätte unter denselben Nummern andere Sender - die Favoriten zeigten ins Leere. */
+private const val CHANGE_ACCESS_HINT =
+    "Neue Adresse oder neue Zugangsdaten desselben Anbieters. Favoriten und Verlauf bleiben. " +
+        "Einen anderen Anbieter bitte in den Einstellungen hinzufügen."
 
 @Composable
 private fun FormHeader(title: String, text: String) {
@@ -249,20 +275,32 @@ private fun SubmitRow(uiState: SetupUiState, label: String, onSubmit: () -> Unit
     }
 }
 
+/**
+ * [first] = erstes Feld des Formulars: bekommt beim Öffnen die Markierung. Ohne sie stand der Fokus
+ * nirgends, und der erste Tastendruck auf der Fernbedienung ging ins Leere.
+ */
 @Composable
 private fun LabeledField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
     isPassword: Boolean = false,
+    first: Boolean = false,
 ) {
+    val focus = remember { FocusRequester() }
+    if (first) {
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(text = label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         StreamHubTextField(
             value = value,
             onValueChange = onValueChange,
             isPassword = isPassword,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )
     }
 }

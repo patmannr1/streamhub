@@ -49,6 +49,10 @@ class LiveTvViewModel(
     val listPrefs: StateFlow<Map<String, ListPrefEntity>> = repository.observeListPrefs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    /** Namen der Anbieter je Platz - leer, solange es nur einen gibt. */
+    val providerLabels: StateFlow<Map<Int, String>> = repository.observeProviderLabels()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     /** Ohne ausgeblendete Kategorien; angeheftete zuerst (in der Reihenfolge des Anheftens). */
     val categories: StateFlow<List<LiveCategoryEntity>> =
         combine(repository.observeCategories(), repository.observeListPrefs()) { categories, prefs ->
@@ -165,6 +169,11 @@ class LiveTvViewModel(
     /** Favorit gilt für den Sender als Ganzes, nicht für eine einzelne Qualitätsvariante. */
     fun toggleFavorite(group: ChannelGroup) {
         viewModelScope.launch { repository.toggleFavorite(group.variants.map { it.streamId }) }
+    }
+
+    /** Lieblingssender in neuer Reihenfolge - alle, je Sender die gezeigte Variante. */
+    fun arrangeFavorites(streamIds: List<Int>) {
+        viewModelScope.launch { repository.arrangeFavorites(streamIds) }
     }
 
     fun buildStreamUrl(streamId: Int): String? = repository.buildStreamUrl(streamId)

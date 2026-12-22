@@ -97,9 +97,9 @@ object M3uParser {
      * Feste Sender-Nummer aus der Adresse: dieselbe Adresse gibt nach jedem Neuladen dieselbe
      * Nummer, Favoriten und Verlauf bleiben also erhalten, auch wenn sich die Reihenfolge ändert.
      */
-    fun stableId(url: String, taken: Set<Int>): Int {
-        var id = (url.hashCode() and 0x7fffffff).coerceAtLeast(1)
-        while (id in taken) id = if (id == Int.MAX_VALUE) 1 else id + 1
+    fun stableId(url: String, taken: Set<Int>, max: Int = Int.MAX_VALUE): Int {
+        var id = (url.hashCode() and max).coerceAtLeast(1)
+        while (id in taken) id = if (id == max) 1 else id + 1
         return id
     }
 }

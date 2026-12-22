@@ -40,6 +40,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -47,6 +48,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -416,6 +418,19 @@ fun SidebarItem(
     }
 }
 
+/** Überschrift in der Seitenleiste (Name des Anbieters) - nicht anwählbar. */
+@Composable
+fun SidebarHeading(text: String) {
+    Text(
+        text = text,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 9.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+    )
+}
+
 /** Textfeld mit Goldrahmen bei Fokus - bisher waren fokussiertes und unfokussiertes Feld identisch. */
 @Composable
 fun StreamHubTextField(
@@ -439,6 +454,9 @@ fun StreamHubTextField(
     // kommt beim Textfeld ohnehin kein Hoch/Runter an - die Tastatur bekommt alle Tasten. Jeder
     // Fokusverlust hier heißt also "Tastatur ist zu", nicht "Nutzer ist weitergewandert".
     var returnFocus by remember { mutableStateOf(false) }
+    // Hoch/Runter im Tippmodus: erst zurück auf die Fläche, dann in diese Richtung weiter.
+    var moveOn by remember { mutableStateOf<FocusDirection?>(null) }
+    val focusManager = LocalFocusManager.current
     val boxFocus = remember { FocusRequester() }
     val fieldFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -460,9 +478,14 @@ fun StreamHubTextField(
             returnFocus = false
             repeat(15) {
                 withFrameNanos { }
-                if (focused) return@LaunchedEffect
+                if (focused) {
+                    moveOn?.let { focusManager.moveFocus(it) }
+                    moveOn = null
+                    return@LaunchedEffect
+                }
                 runCatching { boxFocus.requestFocus() }
             }
+            moveOn = null
         }
     }
 
@@ -487,6 +510,8 @@ fun StreamHubTextField(
                         keyCode == NativeKeyEvent.KEYCODE_ENTER ||
                         keyCode == NativeKeyEvent.KEYCODE_NUMPAD_ENTER
                     if (isOk && event.type == KeyEventType.KeyDown) {
+                        // Die Fläche verschwindet gleich - beim Zurückkommen muss sie sich neu melden.
+                        focused = false
                         editing = true
                         true
                     } else {
@@ -546,17 +571,25 @@ fun StreamHubTextField(
                         leaveEditing()
                     }
                 }
-                // Die Fire-OS-Tastatur verschluckt das erste Zurück selbst; das zweite landet hier
-                // und beendet das Editieren zuverlässig.
+                // Die Tastatur verschluckt das erste Zurück selbst; das zweite landet hier und
+                // beendet das Editieren zuverlässig. Auf Android TV behält das Feld nach dem ersten
+                // Zurück den Fokus und schluckte Hoch/Runter - die kommen hier nur an, wenn die
+                // Tastatur zu ist, und heißen dann "weiter zum nächsten Feld".
                 .onPreviewKeyEvent { event ->
-                    if (event.nativeKeyEvent.keyCode == NativeKeyEvent.KEYCODE_BACK &&
-                        event.type == KeyEventType.KeyDown
-                    ) {
-                        leaveEditing()
-                        true
-                    } else {
-                        false
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.nativeKeyEvent.keyCode) {
+                        NativeKeyEvent.KEYCODE_BACK -> leaveEditing()
+                        NativeKeyEvent.KEYCODE_DPAD_UP -> {
+                            moveOn = FocusDirection.Up
+                            leaveEditing()
+                        }
+                        NativeKeyEvent.KEYCODE_DPAD_DOWN -> {
+                            moveOn = FocusDirection.Down
+                            leaveEditing()
+                        }
+                        else -> return@onPreviewKeyEvent false
                     }
+                    true
                 },
             decorationBox = { inner ->
                 Box {

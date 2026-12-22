@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
+import tv.streamhub.core.provider.ProviderIds
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -41,16 +42,20 @@ interface VodDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertItems(items: List<VodItemEntity>)
 
-    @Query("DELETE FROM vod_categories")
-    suspend fun clearCategories()
+    @Query("DELETE FROM vod_categories WHERE categoryId NOT GLOB '${ProviderIds.EXTRA_TEXT_GLOB}'")
+    suspend fun clearFirstCategories()
 
-    @Query("DELETE FROM vod_items")
-    suspend fun clearItems()
+    @Query("DELETE FROM vod_categories WHERE categoryId GLOB '@' || :slot || ':*'")
+    suspend fun clearExtraCategories(slot: Int)
 
+    @Query("DELETE FROM vod_items WHERE streamId BETWEEN :from AND :to")
+    suspend fun clearItems(from: Int, to: Int)
+
+    /** Nur den Katalog eines Anbieters austauschen, siehe [LiveTvDao.replaceCatalog]. */
     @Transaction
-    suspend fun replaceCatalog(categories: List<VodCategoryEntity>, items: List<VodItemEntity>) {
-        clearCategories()
-        clearItems()
+    suspend fun replaceCatalog(slot: Int, categories: List<VodCategoryEntity>, items: List<VodItemEntity>) {
+        if (slot == ProviderIds.FIRST_SLOT) clearFirstCategories() else clearExtraCategories(slot)
+        ProviderIds.range(slot).let { clearItems(it.first, it.last) }
         insertCategories(categories)
         insertItems(items)
     }

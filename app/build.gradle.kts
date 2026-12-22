@@ -29,8 +29,8 @@ android {
         applicationId = "tv.streamhub.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 48
-        versionName = "0.9.21"
+        versionCode = 50
+        versionName = "0.9.23"
 
         // Damit stellt sich die App bei Wikipedia und TVmaze vor (siehe NetworkModule).
         buildConfigField(

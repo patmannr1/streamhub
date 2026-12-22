@@ -49,6 +49,10 @@ class SeriesViewModel(
     private val _syncError = MutableStateFlow<String?>(null)
     val syncError: StateFlow<String?> = _syncError
 
+    /** Namen der Anbieter je Platz - leer, solange es nur einen gibt. */
+    val providerLabels: StateFlow<Map<Int, String>> = repository.observeProviderLabels()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     /** Anbieter-Kategorien; davor "★ Favoriten", sobald es gemerkte Titel gibt. */
     val categories: StateFlow<List<SeriesCategoryEntity>> =
         combine(repository.observeSeriesCategories(), repository.observeFavoriteSeries()) { categories, favorites ->

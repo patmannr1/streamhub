@@ -5,6 +5,18 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.23
+
+- Mehrere Fernsehanbieter gleichzeitig: In den Einstellungen unter "Quellen" lassen sich weitere Anbieter hinzufügen, Xtream-Zugänge und M3U-Listen gemischt, bis zu neun. Live TV, Filme und Serien zeigen die Kategorien nach Anbieter geordnet, Favoriten und Suche umfassen alle. Fällt ein Anbieter aus, laufen die anderen weiter
+- Anbieter verwalten: Zugang ändern (Favoriten und Verlauf bleiben), umbenennen oder entfernen. Beim Entfernen löscht StreamHub alles, was zu diesem Anbieter gehört, nur auf diesem Gerät
+- Sichern und übertragen (Einstellungen): Zugänge, Favoriten, Weiterschauen, Startseite und Untertitel per Handy in eine Datei speichern und auf einem neuen oder zweiten Gerät einspielen - dort gleich beim ersten Start. Die Datei ist mit einem eigenen Passwort verschlüsselt, ein Server ist nicht nötig. Beim Einspielen kommen die gesicherten Anbieter zu den vorhandenen dazu
+- Lieblingssender lassen sich verschieben. Langes OK auf einen Favoriten, "Verschieben" wählen, mit den Pfeiltasten an den neuen Platz, OK fertig. Das geht auf der Startseite und unter Live TV → Favoriten. Die Reihenfolge gilt auch beim Umschalten im Player und, wenn der Abgleich an ist, auf deinen anderen Geräten
+- Untertitel: Größe, Farbe und Hintergrund lassen sich in den Einstellungen wählen, mit Vorschau
+- Serien vom eigenen Emby- oder Jellyfin-Server: Knopf "Intro überspringen", wenn der Server das Intro erkannt hat
+- Android TV: Angefangene Filme und Folgen stehen auch auf dem Startbildschirm des Fernsehers und gehen von dort direkt weiter. Abschaltbar in den Einstellungen; auf dem Fire TV gibt es das nicht
+- Abgleich zwischen Geräten: Favoriten und Verlauf finden zueinander, auch wenn die Anbieter auf den Geräten in anderer Reihenfolge eingerichtet sind. Die Frage, ob ein anderes Gerät gerade die Verbindung belegt, kommt nur noch beim selben Anbieter
+- Eingabefelder: Beim Einrichten ist das erste Feld gleich markiert. Auf Android TV führen Hoch und Runter jetzt auch dann weiter, wenn man die Tastatur mit "Zurück" geschlossen hat
+
 ## 0.9.21
 
 - Streaming-Leiste: Apps lassen sich verschieben. Auf der Startseite langes OK auf eine App, "Verschieben" wählen, mit links und rechts an den neuen Platz, OK fertig. In den Einstellungen lässt sich die Reihenfolge zurücksetzen

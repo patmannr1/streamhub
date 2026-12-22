@@ -41,6 +41,10 @@ class SearchViewModel(
     context: Context,
 ) : ViewModel() {
 
+    /** Namen der Anbieter je Platz - leer, solange es nur einen gibt. */
+    val providerLabels: StateFlow<Map<Int, String>> = xtreamRepository.observeProviderLabels()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query
 

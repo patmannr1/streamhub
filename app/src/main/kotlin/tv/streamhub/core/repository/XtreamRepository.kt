@@ -24,8 +24,11 @@ import tv.streamhub.core.description.PlotSource
 import tv.streamhub.core.description.TitleKind
 import tv.streamhub.core.livetv.ChannelGroup
 import tv.streamhub.core.livetv.ChannelGrouping
+import tv.streamhub.core.livetv.FavoriteOrder
 import tv.streamhub.core.livetv.M3uParser
 import tv.streamhub.core.livetv.M3uPlaylist
+import tv.streamhub.core.provider.ProviderIds
+import tv.streamhub.core.provider.TvProvider
 import androidx.sqlite.db.SimpleSQLiteQuery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -33,13 +36,18 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import tv.streamhub.core.database.CatalogSearch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import tv.streamhub.core.network.XtreamApiService
 import tv.streamhub.core.network.XtreamEpgListingDto
@@ -51,18 +59,23 @@ import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.network.xtreamInfo
 import tv.streamhub.core.security.XtreamCredentials
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.contentOrNull
 
 sealed interface XtreamLoginResult {
     data class Success(val response: XtreamLoginResponse) : XtreamLoginResult
-    data class Failure(val message: String) : XtreamLoginResult
+    /** [rejected]: der Anbieter hat geantwortet und abgelehnt - sonst war er nur nicht erreichbar. */
+    data class Failure(val message: String, val rejected: Boolean = false) : XtreamLoginResult
 }
 
 data class NowPlayingInfo(
@@ -137,8 +150,11 @@ data class VodDetail(
 
 /**
  * Single Source of Truth für Live-TV/VOD/Serien: orchestriert Xtream-API <-> Room-Cache.
- * [api]/[credentials] werden entweder über [login] (Setup-Screen) oder [bind]
- * (Kaltstart mit gespeicherten Zugangsdaten) gesetzt.
+ *
+ * Mehrere Fernsehanbieter laufen nebeneinander: jeder hat seinen Platz und seine [Session], und an
+ * jeder Nummer lässt sich ablesen, zu wem sie gehört (siehe [ProviderIds]). Nummern und Kennungen,
+ * die hier hinein- und herausgehen, tragen den Platz immer schon in sich; nur für die Abfragen beim
+ * Anbieter und seine Adressen werden sie zurückgerechnet.
  */
 class XtreamRepository(
     private val liveTvDao: LiveTvDao,
@@ -154,35 +170,67 @@ class XtreamRepository(
         .readTimeout(60, TimeUnit.SECONDS)
         .build(),
 ) {
-    private var api: XtreamApiService? = null
-    private var credentials: XtreamCredentials? = null
-        set(value) {
-            // Anderer Anbieter oder anderes Konto: dieselbe Stream-ID ist dort ein anderer Film.
-            if (value?.serverUrl != field?.serverUrl || value?.username != field?.username) clearVodDetails()
-            field = value
+    /** Was zu einem verbundenen Anbieter gehört. */
+    private class Session(
+        val slot: Int,
+        val credentials: XtreamCredentials,
+        /** null bei einer M3U-Liste: die hat keine Xtream-Schnittstelle, alle Abfragen dorthin liefern nichts. */
+        val api: XtreamApiService?,
+        /** Aus server_info beim Login - die Archiv-Adresse braucht die Startzeit in Serverzeit. */
+        @Volatile var serverTimeZone: TimeZone?,
+    ) {
+        /** M3U-Liste: Sender-Nummer → Adresse. null = noch nicht aus der Datenbank gelesen. */
+        @Volatile var playlistUrls: Map<Int, String>? = null
+
+        @Volatile var accountInfo: AccountInfo? = null
+
+        // Sync-Guard: Home synct beim Kaltstart, danach würden Filme-/Serien-ViewModels denselben
+        // 10k+-Katalog gleich noch einmal ziehen. Fehlgeschlagene Syncs setzen den Stempel nicht.
+        @Volatile var lastVodSyncAt = 0L
+        @Volatile var lastSeriesSyncAt = 0L
+        @Volatile var lastLiveSyncAt = 0L
+    }
+
+    @Volatile
+    private var sessions: List<Session> = emptyList()
+
+    private val _providers = MutableStateFlow<List<TvProvider>>(emptyList())
+
+    /** Die verbundenen Anbieter, in der Reihenfolge, in der sie eingerichtet wurden. */
+    val providers: StateFlow<List<TvProvider>> = _providers.asStateFlow()
+
+    /** Zeitzone des Servers je Konto - beim Anmelden bekannt, bevor der Anbieter seinen Platz hat. */
+    private val serverTimeZones = ConcurrentHashMap<String, TimeZone>()
+
+    /** Hält das Ablegen eines Katalogs und das Entfernen eines Anbieters auseinander. */
+    private val catalogLock = Mutex()
+
+    private fun sessionAt(slot: Int): Session? = sessions.firstOrNull { it.slot == slot }
+
+    /** Der Anbieter, zu dem dieser Sender, Film oder diese Serie gehört. */
+    private fun sessionOf(id: Int): Session? = sessionAt(ProviderIds.slotOf(id))
+
+    /**
+     * Name des Anbieters für die Anzeige - nur, wenn es mehrere gibt. Mit einem einzigen sieht alles
+     * aus wie immer.
+     */
+    fun providerLabel(slot: Int): String? = _providers.value.takeIf { it.size > 1 }?.let { TvProvider.labels(it)[slot] }
+
+    /** Wie [providerLabel], als Flow: Platz → Name, leer bei nur einem Anbieter. */
+    fun observeProviderLabels(): Flow<Map<Int, String>> =
+        _providers.map { if (it.size > 1) TvProvider.labels(it) else emptyMap() }.distinctUntilChanged()
+
+    /** Kategorien nach Anbieter geordnet; innerhalb eines Anbieters bleibt die Reihenfolge, wie sie ist. */
+    private fun <T> Flow<List<T>>.byProvider(categoryId: (T) -> String): Flow<List<T>> =
+        combine(this, _providers) { items, providers ->
+            if (providers.size < 2) return@combine items
+            val order = providers.withIndex().associate { (index, provider) -> provider.slot to index }
+            items.sortedBy { order[ProviderIds.slotOf(categoryId(it))] ?: Int.MAX_VALUE }
         }
-
-    /** M3U-Liste: Sender-Nummer → Adresse. null = noch nicht aus der Datenbank gelesen. */
-    @Volatile
-    private var playlistUrls: Map<Int, String>? = null
-
-    /** Programmadresse, die die M3U-Liste selbst im Kopf nennt (für den Programm-Import). */
-    @Volatile
-    var playlistEpgUrl: String? = null
-        private set
-
-    /** Aus server_info beim Login - die Archiv-Adresse braucht die Startzeit in Serverzeit. */
-    private var serverTimeZone: TimeZone? = null
 
     /** archiveKey → Sender mit Archiv. Nach jedem Katalog-Abgleich verworfen (siehe [syncLiveCatalog]). */
     @Volatile
     private var archiveIndex: Map<String, LiveChannelEntity>? = null
-
-    // Sync-Guard: Home synct beim Kaltstart, danach würden Filme-/Serien-ViewModels denselben
-    // 10k+-Katalog gleich noch einmal ziehen. Fehlgeschlagene Syncs setzen den Stempel nicht.
-    private var lastVodSyncAt = 0L
-    private var lastSeriesSyncAt = 0L
-    private var lastLiveSyncAt = 0L
 
     /**
      * Sender, deren Programm aus der zweiten Quelle kommt (core/epg/ExtraEpg): Sender-ID → Kennung
@@ -192,32 +240,58 @@ class XtreamRepository(
     var extraEpgFor: (streamId: Int) -> String? = { null }
 
     /** Zugangsdaten gesetzt - der EPG-Import im Hintergrund kann auch ohne geöffnete App laufen. */
-    val isBound: Boolean get() = credentials != null
+    val isBound: Boolean get() = sessions.isNotEmpty()
 
     private fun isFresh(lastSyncAt: Long): Boolean =
         lastSyncAt > 0 && System.currentTimeMillis() - lastSyncAt < SYNC_MIN_INTERVAL_MS
 
-    fun bind(credentials: XtreamCredentials) {
-        this.credentials = credentials
-        // Eine M3U-Liste hat keine Xtream-Schnittstelle: alle Abfragen dorthin liefern dann nichts.
-        this.api = if (credentials.isPlaylist) null else apiFactory(credentials.serverUrl)
+    /** Mit diesen Anbietern arbeiten. Wer schon verbunden ist und sich nicht geändert hat, bleibt es. */
+    @Synchronized
+    fun bind(providers: List<TvProvider>) {
+        val before = sessions
+        sessions = providers.map { provider ->
+            before.firstOrNull { it.slot == provider.slot && it.credentials == provider.credentials } ?: Session(
+                slot = provider.slot,
+                credentials = provider.credentials,
+                api = if (provider.credentials.isPlaylist) null else apiFactory(provider.credentials.serverUrl),
+                serverTimeZone = serverTimeZones[provider.accountKey],
+            )
+        }
+        // Anderes Konto auf demselben Platz: dieselbe Nummer ist dort ein anderer Film.
+        val sameAccounts = before.all { old ->
+            sessionAt(old.slot)?.credentials?.let { it.serverUrl == old.credentials.serverUrl && it.username == old.credentials.username } == true
+        }
+        if (!sameAccounts) clearVodDetails()
+        _providers.value = providers
     }
 
     /**
-     * M3U-Liste laden, prüfen und als Senderliste ablegen; bei Erfolg ist das Repository damit
-     * verbunden. Ergebnis: Zahl der Sender.
+     * Anbieter vergessen und dabei [cleanUp] ausführen (seine Einträge löschen) - so, dass ein gerade
+     * laufender Abgleich seinen Katalog danach nicht wieder hineinschreibt.
      */
-    suspend fun connectPlaylist(credentials: XtreamCredentials): Result<Int> {
-        val playlist = runCatching { downloadPlaylist(credentials.playlistUrl.orEmpty()) }
-            .getOrElse { return Result.failure(it) }
-        if (playlist.entries.isEmpty()) {
-            return Result.failure(IOException("Die Liste enthält keine Sender."))
-        }
-        storePlaylist(playlist)
-        this.credentials = credentials
-        this.api = null
-        return Result.success(playlist.entries.size)
+    suspend fun forget(slot: Int, cleanUp: suspend () -> Unit) = catalogLock.withLock {
+        bind(_providers.value.filterNot { it.slot == slot })
+        cleanUp()
+        archiveIndex = null
     }
+
+    /** Katalog von [session] ablegen - außer sie wurde inzwischen entfernt oder bekam einen anderen Zugang. */
+    private suspend fun store(session: Session, write: suspend () -> Unit) = catalogLock.withLock {
+        if (sessions.none { it.slot == session.slot && it.credentials == session.credentials }) {
+            throw IOException("Der Zugang wurde inzwischen geändert.")
+        }
+        write()
+    }
+
+    /** M3U-Liste laden und prüfen, ohne etwas abzulegen - siehe [adoptPlaylist]. */
+    suspend fun checkPlaylist(credentials: XtreamCredentials): Result<M3uPlaylist> =
+        runCatching { downloadPlaylist(credentials.playlistUrl.orEmpty()) }.mapCatching { playlist ->
+            if (playlist.entries.isEmpty()) throw IOException("Die Liste enthält keine Sender.")
+            playlist
+        }
+
+    /** Eine geprüfte Liste als Senderliste des Anbieters auf diesem Platz übernehmen. */
+    suspend fun adoptPlaylist(slot: Int, playlist: M3uPlaylist) = catalogLock.withLock { storePlaylist(slot, playlist) }
 
     private suspend fun downloadPlaylist(url: String): M3uPlaylist = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).header("User-Agent", "StreamHub (Android TV app)").build()
@@ -228,42 +302,51 @@ class XtreamRepository(
         }
     }
 
-    private suspend fun storePlaylist(playlist: M3uPlaylist) {
+    private suspend fun storePlaylist(slot: Int, playlist: M3uPlaylist) {
         val taken = HashSet<Int>()
+        val maxId = if (slot == ProviderIds.FIRST_SLOT) Int.MAX_VALUE else ProviderIds.MAX_EXTRA_ORIGINAL
         val categories = LinkedHashMap<String, LiveCategoryEntity>()
         val channels = playlist.entries.mapIndexed { index, entry ->
             val group = entry.group ?: UNGROUPED
-            categories.getOrPut(group) { LiveCategoryEntity(categoryId = group, categoryName = group) }
-            val id = M3uParser.stableId(entry.url, taken).also { taken += it }
+            val categoryId = ProviderIds.text(slot, group)
+            categories.getOrPut(group) { LiveCategoryEntity(categoryId = categoryId, categoryName = group) }
+            val id = ProviderIds.id(slot, M3uParser.stableId(entry.url, taken, maxId).also { taken += it })!!
             LiveChannelEntity(
                 streamId = id,
                 name = entry.name,
-                categoryId = group,
+                categoryId = categoryId,
                 streamIcon = entry.logo,
                 num = index + 1,
-                epgChannelId = extraEpgFor(id) ?: entry.tvgId,
+                epgChannelId = extraEpgFor(id) ?: entry.tvgId?.let { ProviderIds.text(slot, it) },
                 streamUrl = entry.url,
             )
         }
-        liveTvDao.replaceCatalog(categories.values.toList(), channels)
-        playlistUrls = channels.associate { it.streamId to it.streamUrl!! }
-        playlistEpgUrl = playlist.epgUrl
+        liveTvDao.replaceCatalog(slot, categories.values.toList(), channels)
+        // Eine Liste hat keine Filme und Serien - war auf diesem Platz vorher ein Xtream-Zugang, gehen seine mit.
+        vodDao.replaceCatalog(slot, emptyList(), emptyList())
+        seriesDao.replaceCatalog(slot, emptyList(), emptyList())
         archiveIndex = null
-        lastLiveSyncAt = System.currentTimeMillis()
+        sessionAt(slot)?.takeIf { it.credentials.isPlaylist }?.let { session ->
+            session.playlistUrls = channels.associate { it.streamId to it.streamUrl!! }
+            session.lastLiveSyncAt = System.currentTimeMillis()
+        }
     }
 
+    /** Zugang prüfen. Verbunden wird erst mit [bind], wenn er gespeichert ist und seinen Platz hat. */
     suspend fun login(credentials: XtreamCredentials): XtreamLoginResult {
         return try {
             val api = apiFactory(credentials.serverUrl)
             val response = api.login(credentials.username, credentials.password)
             if (response.userInfo?.auth == 1) {
-                this.credentials = credentials
-                this.api = api
-                this.serverTimeZone = response.serverInfo?.timezone?.let(::resolveTimeZone)
+                response.serverInfo?.timezone?.let(::resolveTimeZone)?.let { zone ->
+                    serverTimeZones[TvProvider.accountKey(credentials)] = zone
+                    sessions.firstOrNull { it.credentials == credentials }?.serverTimeZone = zone
+                }
                 XtreamLoginResult.Success(response)
             } else {
                 XtreamLoginResult.Failure(
                     response.userInfo?.status ?: "Zugangsdaten wurden vom Server abgelehnt.",
+                    rejected = true,
                 )
             }
         } catch (e: Exception) {
@@ -280,13 +363,21 @@ class XtreamRepository(
         val fetchedAt: Long,
     )
 
-    @Volatile var accountInfo: AccountInfo? = null
-        private set
+    /** Zuletzt geholte Kontodaten je Platz. */
+    val accountInfo: Map<Int, AccountInfo>
+        get() = sessions.mapNotNull { session -> session.accountInfo?.let { session.slot to it } }.toMap()
 
-    /** Kontodaten neu holen (player_api.php ohne action - keine Stream-Verbindung); null = nicht erreichbar. */
-    suspend fun refreshAccountInfo(): AccountInfo? {
-        val api = api ?: return null
-        val creds = credentials ?: return null
+    /**
+     * Kontodaten aller Anbieter neu holen (player_api.php ohne action - keine Stream-Verbindung).
+     * Ergebnis je Platz; wer fehlt, war nicht erreichbar oder ist eine M3U-Liste.
+     */
+    suspend fun refreshAccountInfo(): Map<Int, AccountInfo> = coroutineScope {
+        sessions.map { session -> async { fetchAccountInfo(session)?.let { session.slot to it } } }.awaitAll().filterNotNull().toMap()
+    }
+
+    private suspend fun fetchAccountInfo(session: Session): AccountInfo? {
+        val api = session.api ?: return null
+        val creds = session.credentials
         val user = runCatching { api.login(creds.username, creds.password).userInfo }.getOrNull() ?: return null
         return AccountInfo(
             status = user.status,
@@ -294,51 +385,69 @@ class XtreamRepository(
             maxConnections = user.maxConnections?.trim()?.toIntOrNull(),
             activeConnections = user.activeConnections?.trim()?.toIntOrNull(),
             fetchedAt = System.currentTimeMillis(),
-        ).also { accountInfo = it }
+        ).also { session.accountInfo = it }
+    }
+
+    // ---------- Abgleich über alle Anbieter ----------
+
+    /**
+     * Fasst die Abgleiche der einzelnen Anbieter zusammen: gescheitert nur, wenn keiner geantwortet
+     * hat. Sonst Erfolg - mit den Ausfällen als "Name: Grund", denn deren alter Katalog steht noch da.
+     */
+    private fun summarize(results: List<Pair<Session, Result<Unit>>>): Result<List<String>> {
+        if (results.isEmpty()) return Result.failure(IllegalStateException("Nicht eingeloggt"))
+        val failed = results.mapNotNull { (session, result) -> result.exceptionOrNull()?.let { session to it } }
+        if (failed.isEmpty()) return Result.success(emptyList())
+        if (results.size == 1) return Result.failure(failed.first().second)
+        val labels = TvProvider.labels(_providers.value)
+        val problems = failed.map { (session, e) -> "${labels[session.slot] ?: "Anbieter"}: ${e.message ?: "nicht erreichbar"}" }
+        return if (failed.size == results.size) Result.failure(IOException(problems.joinToString("\n"))) else Result.success(problems)
     }
 
     // ---------- Live TV ----------
 
-    fun observeCategories(): Flow<List<LiveCategoryEntity>> = liveTvDao.observeCategories()
+    fun observeCategories(): Flow<List<LiveCategoryEntity>> = liveTvDao.observeCategories().byProvider { it.categoryId }
 
     fun observeChannels(categoryId: String): Flow<List<LiveChannelEntity>> =
         liveTvDao.observeChannels(categoryId)
 
-    suspend fun syncLiveCatalog(): Result<Unit> {
-        credentials?.takeIf { it.isPlaylist }?.let { creds ->
-            return runCatching {
-                val playlist = downloadPlaylist(creds.playlistUrl.orEmpty())
-                // Eine leere Antwort (Anbieter kurz gestört) soll die Senderliste nicht leeren.
-                if (playlist.entries.isEmpty()) throw IOException("Die Liste enthält keine Sender.")
-                storePlaylist(playlist)
-            }
-        }
-        val api = api ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
-        val creds = credentials ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
+    /** Senderlisten neu laden - alle Anbieter zugleich, damit einer, der hängt, die anderen nicht aufhält. */
+    suspend fun syncLiveCatalog(): Result<List<String>> = syncLiveCatalog(sessions)
+
+    private suspend fun syncLiveCatalog(sessions: List<Session>): Result<List<String>> = coroutineScope {
+        summarize(sessions.map { session -> async(Dispatchers.IO) { session to syncLive(session) } }.awaitAll())
+    }
+
+    private suspend fun syncLive(session: Session): Result<Unit> {
+        val slot = session.slot
+        val creds = session.credentials
+        // Eine leere Antwort (Anbieter kurz gestört) soll die Senderliste nicht leeren.
+        val api = session.api ?: return checkPlaylist(creds).mapCatching { playlist -> store(session) { storePlaylist(slot, playlist) } }
         return try {
             val categoriesDto = api.getLiveCategories(creds.username, creds.password)
             val channelsDto = api.getLiveStreams(creds.username, creds.password)
 
             val categories = categoriesDto.map {
-                LiveCategoryEntity(categoryId = it.categoryId, categoryName = it.categoryName)
+                LiveCategoryEntity(categoryId = ProviderIds.text(slot, it.categoryId), categoryName = it.categoryName)
             }
             val channels = channelsDto.mapNotNull { dto ->
                 val categoryId = dto.categoryId ?: return@mapNotNull null
+                val id = ProviderIds.id(slot, dto.streamId) ?: return@mapNotNull null
                 LiveChannelEntity(
-                    streamId = dto.streamId,
+                    streamId = id,
                     name = dto.name,
-                    categoryId = categoryId,
+                    categoryId = ProviderIds.text(slot, categoryId),
                     streamIcon = dto.streamIcon,
                     num = dto.num,
                     hasArchive = dto.tvArchive.toIntOrZero() > 0,
                     archiveDays = dto.tvArchiveDuration.toIntOrZero(),
-                    epgChannelId = extraEpgFor(dto.streamId)
-                        ?: dto.epgChannelId?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+                    epgChannelId = extraEpgFor(id)
+                        ?: dto.epgChannelId?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { ProviderIds.text(slot, it) },
                 )
             }
-            liveTvDao.replaceCatalog(categories, channels)
+            store(session) { liveTvDao.replaceCatalog(slot, categories, channels) }
             archiveIndex = null
-            lastLiveSyncAt = System.currentTimeMillis()
+            session.lastLiveSyncAt = System.currentTimeMillis()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -351,17 +460,16 @@ class XtreamRepository(
      * Für den nächtlichen EPG-Import: Senderliste nur neu laden, wenn sie in diesem Prozess noch
      * nicht (oder vor mehr als [maxAgeMs]) geladen wurde - oder noch keine EPG-Kennungen kennt.
      */
-    suspend fun syncLiveCatalogIfStale(maxAgeMs: Long): Result<Unit> {
-        val fresh = lastLiveSyncAt > 0 && System.currentTimeMillis() - lastLiveSyncAt < maxAgeMs
-        if (fresh && liveTvDao.epgChannelIds().isNotEmpty()) return Result.success(Unit)
-        return syncLiveCatalog()
+    suspend fun syncLiveCatalogIfStale(maxAgeMs: Long): Result<List<String>> {
+        val now = System.currentTimeMillis()
+        val withEpgIds = liveTvDao.epgChannelIds().mapTo(HashSet()) { ProviderIds.slotOf(it) }
+        val stale = sessions.filterNot { it.lastLiveSyncAt > 0 && now - it.lastLiveSyncAt < maxAgeMs && it.slot in withEpgIds }
+        return if (stale.isEmpty()) Result.success(emptyList()) else syncLiveCatalog(stale)
     }
 
     // ---------- Favoriten ----------
 
     fun observeFavoriteIds(): Flow<List<Int>> = liveTvDao.observeFavoriteIds()
-
-    fun observeFavoriteChannels(): Flow<List<LiveChannelEntity>> = liveTvDao.observeFavoriteChannels()
 
     suspend fun hasFavorites(): Boolean = liveTvDao.favoriteCount() > 0
 
@@ -409,7 +517,7 @@ class XtreamRepository(
     suspend fun rememberVariant(channel: LiveChannelEntity) {
         liveTvDao.setVariantPref(
             ChannelVariantPrefEntity(
-                groupKey = ChannelGrouping.groupKey(channel.name),
+                groupKey = ChannelGrouping.groupKey(channel),
                 streamId = channel.streamId,
                 updatedAt = System.currentTimeMillis(),
             ),
@@ -419,7 +527,7 @@ class XtreamRepository(
     /** Kategorien für die Auswahl in der Senderliste des Players: ohne ausgeblendete, angeheftete zuerst. */
     suspend fun visibleLiveCategories(): List<LiveCategoryEntity> {
         val prefs = listPrefDao.all().associateBy { it.key }
-        val visible = liveTvDao.observeCategories().first()
+        val visible = observeCategories().first()
             .filterNot { prefs[ListPrefEntity.categoryKey(it.categoryId)]?.hidden == true }
         val pinned = visible
             .mapNotNull { category -> prefs[ListPrefEntity.categoryKey(category.categoryId)]?.takeIf { it.pinned }?.let { category to it.updatedAt } }
@@ -472,14 +580,49 @@ class XtreamRepository(
     }
 
     suspend fun favoriteChannelGroups(): List<ChannelGroup> =
-        favoriteGroups(liveTvDao.favoriteChannels(), liveTvDao.favoritePool(), variantPrefs())
+        favoriteGroups(sortedFavorites(), liveTvDao.favoritePool(), variantPrefs())
 
     fun observeFavoriteGroups(): Flow<List<ChannelGroup>> =
         combine(
             liveTvDao.observeFavoriteChannels(),
             liveTvDao.observeFavoritePool(),
             observeVariantPrefs(),
-        ) { favorites, pool, prefs -> favoriteGroups(favorites, pool, prefs) }
+            observeFavoriteOrder(),
+        ) { favorites, pool, prefs, order ->
+            favoriteGroups(FavoriteOrder.sort(favorites, order) { it.streamId }, pool, prefs)
+        }
+
+    private fun observeFavoriteOrder(): Flow<List<Int>> =
+        listPrefDao.observeAll()
+            .map { prefs -> FavoriteOrder.parse(prefs.firstOrNull { it.key == ListPrefEntity.FAVORITE_ORDER_KEY }?.label) }
+            .distinctUntilChanged()
+
+    private suspend fun favoriteOrder(): List<Int> =
+        FavoriteOrder.parse(listPrefDao.get(ListPrefEntity.FAVORITE_ORDER_KEY)?.label)
+
+    /** Die gemerkten Favoriten in der eigenen Reihenfolge, ohne die in der des Hinzufügens. */
+    private suspend fun sortedFavorites(): List<LiveChannelEntity> =
+        FavoriteOrder.sort(liveTvDao.favoriteChannels(), favoriteOrder()) { it.streamId }
+
+    /** Lieblingssender umsortiert: alle in ihrer neuen Reihenfolge, je Sender eine beliebige Variante. */
+    suspend fun arrangeFavorites(streamIds: List<Int>) {
+        val order = FavoriteOrder.toSave(
+            arranged = streamIds,
+            groups = favoriteChannelGroups(),
+            previous = favoriteOrder(),
+            favorites = liveTvDao.favoriteEntries().mapTo(HashSet()) { it.streamId },
+        )
+        if (order.isEmpty()) return
+        listPrefDao.upsert(
+            ListPrefEntity(
+                key = ListPrefEntity.FAVORITE_ORDER_KEY,
+                hidden = false,
+                pinned = false,
+                label = FavoriteOrder.format(order),
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
 
     /** Favoriten in ihrer Reihenfolge, jeder zum ganzen Sender ergänzt; Varianten desselben Senders nur einmal. */
     private fun favoriteGroups(
@@ -499,7 +642,7 @@ class XtreamRepository(
 
     private suspend fun archiveIndex(): Map<String, LiveChannelEntity> =
         archiveIndex ?: liveTvDao.archiveChannels()
-            .groupBy { ChannelGrouping.archiveKey(it.name) }
+            .groupBy { ChannelGrouping.archiveKey(it) }
             // Mehrere Kandidaten: der mit der längsten Reichweite, bei Gleichstand die beste Qualität.
             .mapValues { (_, list) -> list.maxWith(compareBy({ it.archiveDays }, { ChannelGrouping.score(it.name) })) }
             .also { archiveIndex = it }
@@ -510,13 +653,13 @@ class XtreamRepository(
      * keins. null = nirgends ein Archiv.
      */
     suspend fun archiveSourceFor(channel: LiveChannelEntity): LiveChannelEntity? =
-        if (channel.hasArchive) channel else archiveIndex()[ChannelGrouping.archiveKey(channel.name)]
+        if (channel.hasArchive) channel else archiveIndex()[ChannelGrouping.archiveKey(channel)]
 
     /** [archiveSourceFor] für viele Sender auf einmal: streamId → Archivquelle (nur die mit Archiv). */
     suspend fun archiveSourcesFor(channels: List<LiveChannelEntity>): Map<Int, LiveChannelEntity> {
         val index = archiveIndex()
         return channels.mapNotNull { channel ->
-            val source = if (channel.hasArchive) channel else index[ChannelGrouping.archiveKey(channel.name)]
+            val source = if (channel.hasArchive) channel else index[ChannelGrouping.archiveKey(channel)]
             source?.let { channel.streamId to it }
         }.toMap()
     }
@@ -540,10 +683,11 @@ class XtreamRepository(
 
     suspend fun fetchNowPlaying(streamId: Int): NowPlayingInfo? {
         localNowPlaying(streamId)?.let { return it }
-        val api = api ?: return null
-        val creds = credentials ?: return null
+        val session = sessionOf(streamId) ?: return null
+        val api = session.api ?: return null
+        val creds = session.credentials
         return try {
-            val response = api.getShortEpg(creds.username, creds.password, streamId = streamId, limit = 1)
+            val response = api.getShortEpg(creds.username, creds.password, streamId = ProviderIds.originalOf(streamId), limit = 1)
             response.epgListings.firstOrNull()?.toNowPlayingInfo()
         } catch (e: Exception) {
             null
@@ -557,10 +701,11 @@ class XtreamRepository(
             val local = epgDao.programs(id, now, now + LOCAL_GRID_SPAN_MS)
             if (local.isNotEmpty()) return local.map { it.toNowPlayingInfo() }
         }
-        val api = api ?: return emptyList()
-        val creds = credentials ?: return emptyList()
+        val session = sessionOf(streamId) ?: return emptyList()
+        val api = session.api ?: return emptyList()
+        val creds = session.credentials
         return try {
-            val response = api.getShortEpg(creds.username, creds.password, streamId = streamId, limit = limit)
+            val response = api.getShortEpg(creds.username, creds.password, streamId = ProviderIds.originalOf(streamId), limit = limit)
             response.epgListings.mapNotNull { it.toNowPlayingInfo() }
         } catch (e: Exception) {
             emptyList()
@@ -594,10 +739,11 @@ class XtreamRepository(
      * (kommen bei manchen Panels vor) fallen über die Startzeit heraus.
      */
     suspend fun fetchEpgTable(streamId: Int): List<NowPlayingInfo> {
-        val api = api ?: return emptyList()
-        val creds = credentials ?: return emptyList()
+        val session = sessionOf(streamId) ?: return emptyList()
+        val api = session.api ?: return emptyList()
+        val creds = session.credentials
         return try {
-            api.getEpgTable(creds.username, creds.password, streamId)
+            api.getEpgTable(creds.username, creds.password, ProviderIds.originalOf(streamId))
                 .epgListings
                 .mapNotNull { it.toNowPlayingInfo() }
                 .distinctBy { it.startMillis }
@@ -618,12 +764,14 @@ class XtreamRepository(
      * umgestellt werden.)
      */
     fun buildTimeshiftUrl(streamId: Int, startMillis: Long, endMillis: Long): String? {
-        val creds = credentials ?: return null
+        val session = sessionOf(streamId) ?: return null
+        val creds = session.credentials
         val minutes = ((endMillis - startMillis) / 60_000L).toInt().coerceAtLeast(1)
         val format = SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US)
-        serverTimeZone?.let { format.timeZone = it }
+        session.serverTimeZone?.let { format.timeZone = it }
         val base = creds.serverUrl.trimEnd('/')
-        return "$base/timeshift/${creds.username}/${creds.password}/$minutes/${format.format(Date(startMillis))}/$streamId.ts"
+        val id = ProviderIds.originalOf(streamId)
+        return "$base/timeshift/${creds.username}/${creds.password}/$minutes/${format.format(Date(startMillis))}/$id.ts"
     }
 
     /**
@@ -638,21 +786,22 @@ class XtreamRepository(
 
     /** Baut die direkte Live-Stream-URL nach Xtream-Schema: /live/{user}/{pass}/{id}.ts */
     fun buildStreamUrl(streamId: Int): String? {
-        val creds = credentials ?: return null
+        val session = sessionOf(streamId) ?: return null
+        val creds = session.credentials
         if (creds.isPlaylist) {
             // Einmal je Prozess aus der Datenbank - klein (nur Nummer + Adresse), danach im Speicher.
-            val urls = playlistUrls ?: runBlocking(Dispatchers.IO) {
-                liveTvDao.streamUrls().associate { it.streamId to it.streamUrl }
-            }.also { playlistUrls = it }
+            val urls = session.playlistUrls ?: runBlocking(Dispatchers.IO) {
+                liveTvDao.streamUrls().filter { ProviderIds.slotOf(it.streamId) == session.slot }.associate { it.streamId to it.streamUrl }
+            }.also { session.playlistUrls = it }
             return urls[streamId]
         }
         val base = creds.serverUrl.trimEnd('/')
-        return "$base/live/${creds.username}/${creds.password}/$streamId.ts"
+        return "$base/live/${creds.username}/${creds.password}/${ProviderIds.originalOf(streamId)}.ts"
     }
 
     // ---------- VOD (Filme) ----------
 
-    fun observeVodCategories(): Flow<List<VodCategoryEntity>> = vodDao.observeCategories()
+    fun observeVodCategories(): Flow<List<VodCategoryEntity>> = vodDao.observeCategories().byProvider { it.categoryId }
 
     fun observeVodItems(categoryId: String): Flow<List<VodItemEntity>> = vodDao.observeItems(categoryId)
 
@@ -666,34 +815,44 @@ class XtreamRepository(
 
     suspend fun seriesById(seriesId: Int): SeriesEntity? = seriesDao.byId(seriesId)
 
-    /** Zu einem Verlaufseintrag (dort steht nur der Serienname) die Serie finden. */
-    suspend fun seriesNamed(name: String): List<SeriesEntity> = seriesDao.byName(name.trim())
+    /** Zu einem Verlaufseintrag (dort steht nur der Serienname) die Serie finden - beim Anbieter auf [slot]. */
+    suspend fun seriesNamed(name: String, slot: Int): List<SeriesEntity> =
+        ProviderIds.range(slot).let { seriesDao.byName(name.trim(), it.first, it.last) }
 
-    suspend fun syncVodCatalog(force: Boolean = false): Result<Unit> {
-        if (!force && isFresh(lastVodSyncAt)) return Result.success(Unit)
-        val api = api ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
-        val creds = credentials ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
+    /**
+     * Filmkataloge neu laden, einen Anbieter nach dem anderen - ein Katalog mit zehntausenden Titeln
+     * braucht beim Einlesen viel Speicher, zwei zugleich wären auf einem Fire TV Stick zu viel.
+     */
+    suspend fun syncVodCatalog(force: Boolean = false): Result<List<String>> =
+        summarize(sessions.filter { it.api != null }.map { it to syncVod(it, force) })
+
+    private suspend fun syncVod(session: Session, force: Boolean): Result<Unit> {
+        if (!force && isFresh(session.lastVodSyncAt)) return Result.success(Unit)
+        val api = session.api ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
+        val creds = session.credentials
+        val slot = session.slot
         return try {
             val categoriesDto = api.getVodCategories(creds.username, creds.password)
             val itemsDto = api.getVodStreams(creds.username, creds.password)
 
             val categories = categoriesDto.map {
-                VodCategoryEntity(categoryId = it.categoryId, categoryName = it.categoryName)
+                VodCategoryEntity(categoryId = ProviderIds.text(slot, it.categoryId), categoryName = it.categoryName)
             }
             val items = itemsDto.mapNotNull { dto ->
                 val categoryId = dto.categoryId ?: return@mapNotNull null
+                val id = ProviderIds.id(slot, dto.streamId) ?: return@mapNotNull null
                 VodItemEntity(
-                    streamId = dto.streamId,
+                    streamId = id,
                     name = dto.name,
-                    categoryId = categoryId,
+                    categoryId = ProviderIds.text(slot, categoryId),
                     streamIcon = dto.streamIcon,
                     containerExtension = dto.containerExtension,
                     rating = dto.rating,
                     addedAt = dto.added.toEpochMillisOrNull(),
                 )
             }
-            vodDao.replaceCatalog(categories, items)
-            lastVodSyncAt = System.currentTimeMillis()
+            store(session) { vodDao.replaceCatalog(slot, categories, items) }
+            session.lastVodSyncAt = System.currentTimeMillis()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -702,10 +861,10 @@ class XtreamRepository(
 
     /** Baut die VOD-Stream-URL: /movie/{user}/{pass}/{id}.{container_extension} */
     fun buildVodStreamUrl(streamId: Int, containerExtension: String?): String? {
-        val creds = credentials ?: return null
+        val creds = sessionOf(streamId)?.credentials ?: return null
         val base = creds.serverUrl.trimEnd('/')
         val ext = containerExtension?.takeIf { it.isNotBlank() } ?: "mp4"
-        return "$base/movie/${creds.username}/${creds.password}/$streamId.$ext"
+        return "$base/movie/${creds.username}/${creds.password}/${ProviderIds.originalOf(streamId)}.$ext"
     }
 
     // ---------- Filmdetails mit Zwischenspeicher ----------
@@ -760,7 +919,7 @@ class XtreamRepository(
 
     /** Details im Hintergrund vorladen (Nachbarn auf der Detailseite, im Raster). Schon Geladenes kostet nichts. */
     fun prefetchVodDetails(streamIds: List<Int>) {
-        if (api == null) return
+        if (sessions.none { it.api != null }) return
         streamIds.distinct().forEach { id -> detailScope.launch { fetchVodDetail(id)?.let { withPlot(id, it) } } }
     }
 
@@ -790,10 +949,11 @@ class XtreamRepository(
 
     /** youtube_trailer, director und cast liefert nicht jeder Anbieter (Panel-abhängig, nicht steuerbar). */
     private suspend fun requestVodDetail(streamId: Int): VodDetail? {
-        val api = api ?: return null
-        val creds = credentials ?: return null
+        val session = sessionOf(streamId) ?: return null
+        val api = session.api ?: return null
+        val creds = session.credentials
         return try {
-            val info = api.getVodInfo(creds.username, creds.password, vodId = streamId).info.xtreamInfo()
+            val info = api.getVodInfo(creds.username, creds.password, vodId = ProviderIds.originalOf(streamId)).info.xtreamInfo()
             VodDetail(
                 plot = info.plot,
                 posterUrl = info.text("cover_big", "movie_image"),
@@ -813,37 +973,44 @@ class XtreamRepository(
 
     // ---------- Serien ----------
 
-    fun observeSeriesCategories(): Flow<List<SeriesCategoryEntity>> = seriesDao.observeCategories()
+    fun observeSeriesCategories(): Flow<List<SeriesCategoryEntity>> =
+        seriesDao.observeCategories().byProvider { it.categoryId }
 
     fun observeSeries(categoryId: String): Flow<List<SeriesEntity>> = seriesDao.observeSeries(categoryId)
 
     fun observeRecentlyAddedSeries(limit: Int = 20): Flow<List<SeriesEntity>> = seriesDao.observeRecentlyAdded(limit)
 
-    suspend fun syncSeriesCatalog(force: Boolean = false): Result<Unit> {
-        if (!force && isFresh(lastSeriesSyncAt)) return Result.success(Unit)
-        val api = api ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
-        val creds = credentials ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
+    /** Serienkataloge neu laden, einen Anbieter nach dem anderen (siehe [syncVodCatalog]). */
+    suspend fun syncSeriesCatalog(force: Boolean = false): Result<List<String>> =
+        summarize(sessions.filter { it.api != null }.map { it to syncSeries(it, force) })
+
+    private suspend fun syncSeries(session: Session, force: Boolean): Result<Unit> {
+        if (!force && isFresh(session.lastSeriesSyncAt)) return Result.success(Unit)
+        val api = session.api ?: return Result.failure(IllegalStateException("Nicht eingeloggt"))
+        val creds = session.credentials
+        val slot = session.slot
         return try {
             val categoriesDto = api.getSeriesCategories(creds.username, creds.password)
             val seriesDto = api.getSeries(creds.username, creds.password)
 
             val categories = categoriesDto.map {
-                SeriesCategoryEntity(categoryId = it.categoryId, categoryName = it.categoryName)
+                SeriesCategoryEntity(categoryId = ProviderIds.text(slot, it.categoryId), categoryName = it.categoryName)
             }
             val series = seriesDto.mapNotNull { dto ->
                 val categoryId = dto.categoryId ?: return@mapNotNull null
+                val id = ProviderIds.id(slot, dto.seriesId) ?: return@mapNotNull null
                 SeriesEntity(
-                    seriesId = dto.seriesId,
+                    seriesId = id,
                     name = dto.name,
-                    categoryId = categoryId,
+                    categoryId = ProviderIds.text(slot, categoryId),
                     cover = dto.cover,
                     plot = usablePlot(dto.plot),
                     rating = dto.rating,
                     lastModifiedAt = dto.lastModified.toEpochMillisOrNull(),
                 )
             }
-            seriesDao.replaceCatalog(categories, series)
-            lastSeriesSyncAt = System.currentTimeMillis()
+            store(session) { seriesDao.replaceCatalog(slot, categories, series) }
+            session.lastSeriesSyncAt = System.currentTimeMillis()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -852,16 +1019,17 @@ class XtreamRepository(
 
     /** Staffeln/Episoden werden bewusst nicht gecacht - live abgerufen beim Öffnen einer Serie. */
     suspend fun fetchSeriesDetail(seriesId: Int): SeriesDetail? {
-        val api = api ?: return null
-        val creds = credentials ?: return null
+        val session = sessionOf(seriesId) ?: return null
+        val api = session.api ?: return null
+        val creds = session.credentials
         return try {
-            val response = api.getSeriesInfo(creds.username, creds.password, seriesId = seriesId)
+            val response = api.getSeriesInfo(creds.username, creds.password, seriesId = ProviderIds.originalOf(seriesId))
             val bySeason = response.episodes.entries.associate { (seasonKey, episodes) ->
                 val seasonNumber = seasonKey.toIntOrNull() ?: 0
                 seasonNumber to episodes.mapNotNull { ep ->
                     val ext = ep.containerExtension?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     SeriesEpisodeInfo(
-                        episodeId = ep.id,
+                        episodeId = ProviderIds.text(session.slot, ep.id),
                         title = ep.title ?: "Episode ${ep.episodeNum ?: ""}",
                         season = ep.season ?: seasonNumber,
                         episodeNum = ep.episodeNum ?: 0,
@@ -899,9 +1067,9 @@ class XtreamRepository(
 
     /** Baut die Episoden-Stream-URL: /series/{user}/{pass}/{episode_id}.{container_extension} */
     fun buildEpisodeStreamUrl(episodeId: String, containerExtension: String): String? {
-        val creds = credentials ?: return null
+        val creds = sessionAt(ProviderIds.slotOf(episodeId))?.credentials ?: return null
         val base = creds.serverUrl.trimEnd('/')
-        return "$base/series/${creds.username}/${creds.password}/$episodeId.$containerExtension"
+        return "$base/series/${creds.username}/${creds.password}/${ProviderIds.originalOf(episodeId)}.$containerExtension"
     }
 
     // ---------- Globale Suche (gegen den bereits gecachten Room-Katalog, kein Netzwerk-Roundtrip) ----------
@@ -920,11 +1088,8 @@ class XtreamRepository(
         val rows = epgDao.search(text, System.currentTimeMillis(), PROGRAM_SEARCH_SCAN)
         if (rows.isEmpty()) return emptyList()
         val channels = programChannels(rows.map { it.epgChannelId }.distinct())
-        val seen = HashSet<String>()
         return rows.mapNotNull { row ->
             val channel = channels[row.epgChannelId] ?: return@mapNotNull null
-            // Dieselbe Sendung über zwei Kennungen desselben Senders (etwa HD- und SD-Feed) nur einmal.
-            if (!seen.add("${channel.channel.name}|${row.startMillis}")) return@mapNotNull null
             channel to ProgramOnChannel(channel.channel, row.toNowPlayingInfo())
         }
             .sortedWith(
@@ -934,6 +1099,9 @@ class XtreamRepository(
                     { it.second.program.startMillis },
                 ),
             )
+            // Dieselbe Sendung nur einmal: über zwei Kennungen desselben Senders (etwa HD- und SD-Feed)
+            // oder bei zwei Anbietern - dann vom Sender aus den Favoriten-Kategorien.
+            .distinctBy { "${it.second.channel.name}|${it.second.program.startMillis}" }
             .take(limit)
             .map { it.second }
     }
@@ -962,7 +1130,9 @@ class XtreamRepository(
         val seen = HashSet<String>()
         return rows.mapNotNull { row ->
             val shown = channels[row.epgChannelId] ?: return@mapNotNull null
-            if (!seen.add("${shown.channel.name}|${row.startMillis}")) return@mapNotNull null
+            // Je Anbieter: dasselbe Spiel bei zwei Anbietern sind zwei Wege, es zu sehen.
+            val slot = ProviderIds.slotOf(shown.channel.streamId)
+            if (!seen.add("$slot|${shown.channel.name}|${row.startMillis}")) return@mapNotNull null
             EpgCandidate(shown.channel, shown.channel.name, row.title, row.startMillis, row.endMillis) to shown.preferred
         }
     }
@@ -1013,7 +1183,7 @@ class XtreamRepository(
         val hidden = hiddenChannelKeys()
         val prefs = variantPrefs()
         val categories = liveTvDao.categories().associate { it.categoryId to it.categoryName }
-        val favorites = liveTvDao.favoriteChannels()
+        val favorites = sortedFavorites()
         val favoriteCategories = favorites.mapTo(HashSet()) { it.categoryId }
         val favoriteOrder = favorites.withIndex().associate { (index, channel) -> channel.streamId to index + 1 }
         val archive = archiveIndex()
@@ -1026,7 +1196,7 @@ class XtreamRepository(
                     .map { group ->
                         val best = group.best
                         val archiveSource = group.variants.firstOrNull { it.hasArchive }
-                            ?: archive[ChannelGrouping.archiveKey(best.name)]
+                            ?: archive[ChannelGrouping.archiveKey(best)]
                         VoiceChannel(
                             name = group.displayName,
                             streamId = best.streamId,

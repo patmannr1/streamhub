@@ -114,12 +114,15 @@ object DispatcharrLive {
             return enabled && base != null && routes.isNotEmpty() && now - standAt < STALE_MS && now >= unreachableUntil
         }
 
-    /** Dispatcharr-Kanal dieser Anbieter-Quelle - null, wenn sie direkt läuft. */
+    /**
+     * Dispatcharr-Kanal dieser Anbieter-Quelle - null, wenn sie direkt läuft. Die Zuordnung gehört zum
+     * ersten Anbieter; die Nummern weiterer Anbieter (siehe ProviderIds) kommen in ihr nicht vor.
+     */
     fun channelFor(streamId: Int?): String? = if (streamId != null && isActive) routes[streamId] else null
 
-    /** Dispatcharr-Adresse für eine Live-Adresse des Anbieters - null = direkt abspielen. */
-    fun urlFor(providerUrl: String): String? {
-        val streamId = LIVE_TS_ID.find(providerUrl)?.groupValues?.get(1)?.toIntOrNull()
+    /** Dispatcharr-Adresse für die Live-Adresse [providerUrl] des Senders [streamId] - null = direkt abspielen. */
+    fun urlFor(streamId: Int?, providerUrl: String): String? {
+        if (streamId == null || LIVE_TS_ID.find(providerUrl)?.groupValues?.get(1)?.toIntOrNull() != streamId) return null
         val uuid = channelFor(streamId) ?: return null
         return "${base?.trimEnd('/')}/proxy/ts/stream/$uuid"
     }

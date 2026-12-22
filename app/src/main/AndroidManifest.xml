@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Selbst-Update übers Heimnetz (siehe core/update/AppUpdater). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- "Weiterschauen" auf dem Startbildschirm des Fernsehers (siehe core/tvhome/WatchNextRow). -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
 
     <!--
       Seit Android 11 sieht eine App fremde Pakete nur, wenn sie sie namentlich eintraegt - ohne
@@ -24,6 +26,8 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- Startbildschirm des Fernsehers, siehe core/tvhome/WatchNextRow. -->
+        <provider android:authorities="android.media.tv" />
         <package android:name="org.smarttube.beta" />
         <package android:name="com.teamsmart.videomanager.tv" />
         <package android:name="com.liskovsoft.smarttubetv.beta" />
@@ -76,6 +80,12 @@
                     android:scheme="streamhub" />
             </intent-filter>
         </activity>
+
+        <!-- Bilder für den Startbildschirm des Fernsehers - offen, weil den jede Marke selbst stellt. -->
+        <provider
+            android:name=".core.tvhome.WatchNextPosters"
+            android:authorities="${applicationId}.tvstartseite"
+            android:exported="true" />
 
         <receiver
             android:name=".core.update.UpdateStatusReceiver"

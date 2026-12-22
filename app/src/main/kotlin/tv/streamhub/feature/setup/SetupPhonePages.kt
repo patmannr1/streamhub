@@ -14,6 +14,9 @@ class SetupPhonePages(private val submit: (source: SetupSource, fields: Map<Stri
     /** Am Fernseher schon gewählte Quelle - dann beginnt das Handy gleich mit deren Formular. */
     @Volatile var preselected: SetupSource? = null
 
+    /** Ersteinrichtung: auf der Auswahlseite steht dann, wo man eine Sicherung einspielt. */
+    @Volatile var mentionBackup = false
+
     private sealed interface State {
         data object Idle : State
         data class Working(val source: SetupSource) : State
@@ -87,6 +90,11 @@ class SetupPhonePages(private val submit: (source: SetupSource, fields: Map<Stri
             SetupSource.entries.joinToString("") { source ->
                 """<a class="wahl" href="$base/${source.path}"><b>${PhoneHtml.escape(source.form.title)}</b>""" +
                     "<span>${PhoneHtml.escape(source.form.hint)}</span></a>"
+            } +
+            if (mentionBackup) {
+                "<p>Du hast eine Sicherung von einem anderen Gerät? Wähle am Fernseher „Sicherung von einem anderen Gerät einspielen“.</p>"
+            } else {
+                ""
             },
     )
 

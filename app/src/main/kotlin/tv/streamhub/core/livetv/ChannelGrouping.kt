@@ -1,6 +1,7 @@
 package tv.streamhub.core.livetv
 
 import tv.streamhub.core.database.LiveChannelEntity
+import tv.streamhub.core.provider.ProviderIds
 
 /**
  * Ein Sender mit all seinen Qualitätsvarianten ("DE: ZDF HD (Sat)", "… (Kabel)", "… (low bit)").
@@ -70,6 +71,10 @@ object ChannelGrouping {
 
     fun groupKey(name: String): String = baseName(name).lowercase()
 
+    /** Schlüssel eines Senders. Derselbe Sender bei zwei Anbietern bleibt zweimal stehen - es sind zwei Verbindungen. */
+    fun groupKey(channel: LiveChannelEntity): String =
+        ProviderIds.text(ProviderIds.slotOf(channel.streamId), groupKey(channel.name))
+
     /**
      * Großzügiger Schlüssel, um denselben Sender über Kategorien hinweg zu finden - fürs Archiv:
      * "DE: Welt HD" hat keins, "DE: WELT HD (HEVC)" in einer anderen Kategorie schon. Der
@@ -85,6 +90,10 @@ object ChannelGrouping {
             .replace(nonNameChars, " ")
             .trim()
             .replace(whitespace, " ")
+
+    /** Das Archiv eines Senders wird nur beim selben Anbieter gesucht, siehe [archiveKey]. */
+    fun archiveKey(channel: LiveChannelEntity): String =
+        ProviderIds.text(ProviderIds.slotOf(channel.streamId), archiveKey(channel.name))
 
     /** Anzeige im Qualitäts-Menü: der Zusatz, oder "Standard" für die Variante ohne Zusatz. */
     fun variantLabel(channel: LiveChannelEntity): String = qualifier(channel.name) ?: "Standard"
@@ -114,7 +123,7 @@ object ChannelGrouping {
      */
     fun group(channels: List<LiveChannelEntity>, preferred: Map<String, Int> = emptyMap()): List<ChannelGroup> {
         val byKey = LinkedHashMap<String, MutableList<LiveChannelEntity>>()
-        for (channel in channels) byKey.getOrPut(groupKey(channel.name)) { mutableListOf() }.add(channel)
+        for (channel in channels) byKey.getOrPut(groupKey(channel)) { mutableListOf() }.add(channel)
         return byKey.map { (key, members) ->
             // sortedByDescending ist stabil: bei gleichem Score bleibt die Anbieter-Reihenfolge.
             ChannelGroup(

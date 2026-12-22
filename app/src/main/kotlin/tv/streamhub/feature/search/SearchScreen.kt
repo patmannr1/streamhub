@@ -55,6 +55,7 @@ import tv.streamhub.core.designsystem.tvSafePadding
 import tv.streamhub.core.repository.EmbyItem
 import tv.streamhub.core.repository.MediaFavoritesRepository
 import tv.streamhub.core.repository.NowPlayingInfo
+import tv.streamhub.core.provider.ProviderIds
 import tv.streamhub.core.util.SmartTubeLauncher
 import tv.streamhub.feature.common.HeroActionButton
 import tv.streamhub.feature.common.ProgramTile
@@ -77,6 +78,9 @@ fun SearchScreen(
 ) {
     val query by viewModel.query.collectAsState()
     val results by viewModel.results.collectAsState()
+    // Denselben Titel haben oft mehrere Anbieter - dann steht der Name dabei.
+    val providerLabels by viewModel.providerLabels.collectAsState()
+    fun providerOf(id: Int): String? = providerLabels[ProviderIds.slotOf(id)]
     val history by viewModel.history.collectAsState()
     val historyFocusRequester = remember { FocusRequester() }
     // Beim Verlassen der Suche (Treffer geöffnet oder Zurück) den Begriff merken - wenn er Treffer hatte.
@@ -168,6 +172,7 @@ fun SearchScreen(
                         title = "Live TV",
                         entries = results.live,
                         label = { it.name },
+                        detail = { providerOf(it.streamId) },
                         imageUrl = { it.streamIcon },
                         variant = MediaTileVariant.Square,
                         onClick = onChannelSelected,
@@ -215,6 +220,7 @@ fun SearchScreen(
                         title = "Filme",
                         entries = results.vod,
                         label = { it.name },
+                        detail = { providerOf(it.streamId) },
                         imageUrl = { it.streamIcon },
                         onClick = onVodSelected,
                         onLongClick = { item -> mediaMenu(MediaFavoritesRepository.forVod(item)) { onVodSelected(item) } },
@@ -225,6 +231,7 @@ fun SearchScreen(
                         title = "Serien",
                         entries = results.series,
                         label = { it.name },
+                        detail = { providerOf(it.seriesId) },
                         imageUrl = { it.cover },
                         onClick = onSeriesSelected,
                         onLongClick = { series -> mediaMenu(MediaFavoritesRepository.forSeries(series)) { onSeriesSelected(series) } },
@@ -277,6 +284,8 @@ private fun <T> LazyListScope.resultSection(
     onClick: (T) -> Unit,
     variant: MediaTileVariant = MediaTileVariant.Poster,
     onLongClick: ((T) -> Unit)? = null,
+    /** Zweite Zeile unter dem Titel (Anbieter); null = keine. */
+    detail: (T) -> String? = { null },
 ) {
     item {
         SectionTitle(text = title, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
@@ -291,6 +300,7 @@ private fun <T> LazyListScope.resultSection(
             items(entries) { entry ->
                 MediaTile(
                     title = label(entry),
+                    subtitle = detail(entry),
                     imageUrl = imageUrl(entry),
                     variant = variant,
                     onClick = { onClick(entry) },

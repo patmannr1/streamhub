@@ -8,6 +8,7 @@ import tv.streamhub.core.livetv.ChannelGrouping
 import tv.streamhub.core.database.SeriesEntity
 import tv.streamhub.core.database.VodItemEntity
 import tv.streamhub.core.database.WatchHistoryEntity
+import tv.streamhub.core.provider.ProviderIds
 import tv.streamhub.core.repository.EmbyItem
 import tv.streamhub.core.repository.EmbyRepository
 import tv.streamhub.core.repository.MediaFavoritesRepository
@@ -68,7 +69,7 @@ class HomeViewModel(
         // Der Verlauf führt jede Qualitätsvariante einzeln (live_{streamId}) - auf der Startseite
         // zählt der Sender: nur der jüngste Eintrag je Sender, alte Titel tragen den Zusatz noch.
         watchHistoryRepository.observeRecentChannels(16)
-            .map { entries -> entries.distinctBy { ChannelGrouping.groupKey(it.title) }.take(8) }
+            .map { entries -> entries.distinctBy { entry -> ProviderIds.slotOfKey(entry.contentKey) to ChannelGrouping.groupKey(entry.title) }.take(8) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // true nach der ersten Room-Antwort (auch wenn leer) - HomeScreen wartet darauf, bevor es die
@@ -132,9 +133,10 @@ class HomeViewModel(
         }
         viewModelScope.launch {
             favoriteChannels
-                .map { channels -> channels.take(MAX_FAVORITES_ON_HOME).map { it.streamId } }
+                // Als Menge: wurde nur umsortiert, sind die Programme schon da.
+                .map { channels -> channels.take(MAX_FAVORITES_ON_HOME).mapTo(HashSet()) { it.streamId } }
                 .distinctUntilChanged()
-                .collect { ids -> loadNowPlaying(ids) }
+                .collect { ids -> loadNowPlaying(ids.toList()) }
         }
     }
 

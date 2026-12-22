@@ -51,6 +51,13 @@ interface EmbyApiService {
         @Query("Fields") fields: String = "Overview,Genres,CommunityRating,RemoteTrailers,BackdropImageTags,RunTimeTicks",
     ): EmbyItemDto
 
+    /** Nur Jellyfin ab 10.10: erkannte Abschnitte einer Folge (Vorspann, Abspann …). Ältere Server antworten mit 404. */
+    @GET("emby/MediaSegments/{itemId}")
+    suspend fun getMediaSegments(
+        @Path("itemId") itemId: String,
+        @Header("X-Emby-Token") token: String,
+    ): JellyfinSegmentsResponse
+
     /**
      * Zuletzt hinzugefügte Inhalte für den Startbildschirm. Achtung: Emby liefert hier ein nacktes
      * JSON-Array, KEIN {Items:[]}-Wrapper wie bei den anderen Listen-Endpunkten. GroupItems fasst

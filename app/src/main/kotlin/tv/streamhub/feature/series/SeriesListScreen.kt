@@ -44,6 +44,8 @@ import tv.streamhub.core.designsystem.MediaTile
 import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.designsystem.MenuAction
 import tv.streamhub.core.designsystem.SidebarItem
+import tv.streamhub.feature.common.providerSections
+import tv.streamhub.feature.livetv.FAVORITES_CATEGORY_ID
 import tv.streamhub.core.designsystem.TvSafeArea
 import tv.streamhub.core.designsystem.favoriteAction
 import tv.streamhub.core.designsystem.formatRating
@@ -73,6 +75,7 @@ fun SeriesListScreen(
     onSearch: () -> Unit,
 ) {
     val categories by viewModel.categories.collectAsState()
+    val providerLabels by viewModel.providerLabels.collectAsState()
     val series by viewModel.series.collectAsState()
     val selectedCategoryId by viewModel.selectedCategoryId.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
@@ -163,7 +166,12 @@ fun SeriesListScreen(
                     .focusRequester(sidebarFocusRequester),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = TvSafeArea.vertical),
             ) {
-                items(categories) { category ->
+                providerSections(
+                    categories = categories,
+                    labels = providerLabels,
+                    categoryId = { it.categoryId },
+                    onTop = { it.categoryId == FAVORITES_CATEGORY_ID },
+                ) { category ->
                     SidebarItem(
                         label = category.categoryName,
                         selected = category.categoryId == selectedCategoryId,

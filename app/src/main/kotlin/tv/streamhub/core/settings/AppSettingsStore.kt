@@ -9,7 +9,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import tv.streamhub.core.apps.StreamingAppChoice
 import tv.streamhub.core.player.AudioOutputMode
+import tv.streamhub.core.player.SubtitleLook
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.appSettingsDataStore by preferencesDataStore(name = "streamhub_settings")
@@ -61,8 +63,12 @@ data class AppSettings(
     val festiveDecor: Boolean = true,
     /** Fehlt beim Anbieter eine Beschreibung, bei Wikipedia und TVmaze nachsehen (siehe ExternalPlots). */
     val externalPlots: Boolean = true,
+    /** Angefangene Titel auch auf dem Startbildschirm des Fernsehers zeigen (nur Android TV). */
+    val tvHomeRow: Boolean = true,
     /** Welche Apps in der Streaming-Leiste stehen und in welcher Reihenfolge; die ganze Leiste ist eine Zeile in [homeLayout]. */
     val streamingApps: StreamingAppChoice = StreamingAppChoice(),
+    /** Größe, Farbe und Hintergrund der Untertitel. */
+    val subtitleLook: SubtitleLook = SubtitleLook(),
 )
 
 class AppSettingsStore(private val context: Context) {
@@ -83,8 +89,12 @@ class AppSettingsStore(private val context: Context) {
     private val showScoresKey = booleanPreferencesKey("show_scores")
     private val festiveDecorKey = booleanPreferencesKey("festive_decor")
     private val externalPlotsKey = booleanPreferencesKey("external_plots")
+    private val tvHomeRowKey = booleanPreferencesKey("tv_home_row")
     private val streamingAppsKey = stringPreferencesKey("streaming_apps")
     private val streamingAppOrderKey = stringPreferencesKey("streaming_app_order")
+    private val subtitleSizeKey = stringPreferencesKey("subtitle_size")
+    private val subtitleColorKey = stringPreferencesKey("subtitle_color")
+    private val subtitleBackgroundKey = stringPreferencesKey("subtitle_background")
 
     val settings: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
         AppSettings(
@@ -104,8 +114,40 @@ class AppSettingsStore(private val context: Context) {
             showScores = prefs[showScoresKey] ?: false,
             festiveDecor = prefs[festiveDecorKey] ?: true,
             externalPlots = prefs[externalPlotsKey] ?: true,
+            tvHomeRow = prefs[tvHomeRowKey] ?: true,
             streamingApps = StreamingAppChoice.parse(prefs[streamingAppsKey], prefs[streamingAppOrderKey]),
+            subtitleLook = SubtitleLook.of(prefs[subtitleSizeKey], prefs[subtitleColorKey], prefs[subtitleBackgroundKey]),
         )
+    }
+
+    /**
+     * Was mit einer Sicherung auf ein anderes Gerät umzieht. Nicht dabei: Raum, Sprachsteuerung,
+     * Tonausgabe, Bildwiederholrate, Startbildschirm und Dispatcharr - das hängt am Gerät und am Fernseher davor.
+     */
+    private val portableSwitches = listOf(
+        showChannelNumbersKey, startWithLastChannelKey, vodUnwatchedOnlyKey, seriesUnwatchedOnlyKey, showScoresKey,
+        festiveDecorKey, externalPlotsKey,
+    )
+    private val portableTexts = listOf(
+        vodSortKey, seriesSortKey, homeLayoutKey, streamingAppsKey, streamingAppOrderKey,
+        subtitleSizeKey, subtitleColorKey, subtitleBackgroundKey,
+    )
+
+    /** Nur ausdrücklich Eingestelltes - was auf Werkseinstellung steht, fehlt. */
+    suspend fun export(): Map<String, String> {
+        val prefs = context.appSettingsDataStore.data.first()
+        return (portableSwitches + portableTexts + screensaverMinutesKey)
+            .mapNotNull { key -> prefs[key]?.let { key.name to it.toString() } }
+            .toMap()
+    }
+
+    /** Gegenstück zu [export]; Unbekanntes (aus einer neueren Version) wird übergangen. */
+    suspend fun import(values: Map<String, String>) {
+        context.appSettingsDataStore.edit { prefs ->
+            portableSwitches.forEach { key -> values[key.name]?.toBooleanStrictOrNull()?.let { prefs[key] = it } }
+            portableTexts.forEach { key -> values[key.name]?.let { prefs[key] = it } }
+            values[screensaverMinutesKey.name]?.toIntOrNull()?.let { prefs[screensaverMinutesKey] = it }
+        }
     }
 
     suspend fun setVoiceControl(enabled: Boolean) {
@@ -160,6 +202,10 @@ class AppSettingsStore(private val context: Context) {
         context.appSettingsDataStore.edit { it[externalPlotsKey] = enabled }
     }
 
+    suspend fun setTvHomeRow(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[tvHomeRowKey] = enabled }
+    }
+
     suspend fun setStreamingAppShown(packageName: String, shown: Boolean) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[streamingAppsKey] = StreamingAppChoice.parse(prefs[streamingAppsKey]).with(packageName, shown).serialize()
@@ -169,6 +215,14 @@ class AppSettingsStore(private val context: Context) {
     /** Leer = wieder die Reihenfolge ab Werk. */
     suspend fun setStreamingAppOrder(order: List<String>) {
         context.appSettingsDataStore.edit { it[streamingAppOrderKey] = StreamingAppChoice(order = order).serializeOrder() }
+    }
+
+    suspend fun setSubtitleLook(look: SubtitleLook) {
+        context.appSettingsDataStore.edit {
+            it[subtitleSizeKey] = look.size.name
+            it[subtitleColorKey] = look.color.name
+            it[subtitleBackgroundKey] = look.background.name
+        }
     }
 
     suspend fun setScreensaverMinutes(minutes: Int) {

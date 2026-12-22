@@ -43,6 +43,9 @@ interface PhonePages {
     /** Das Handy wartet noch auf eine Antwort - der Server bleibt dafür nach dem Schließen kurz erreichbar. */
     val awaitingResult: Boolean get() = false
 
+    /** So viel darf eine Anfrage höchstens mitbringen. Für Formulare reicht der Standard bei weitem. */
+    val maxBody: Int get() = 16 * 1024
+
     /** Ein neuer Server geht auf: ein altes, abgeschlossenes Ergebnis nicht noch einmal zeigen. */
     fun onOpen() {}
 
@@ -131,7 +134,8 @@ class PhoneServer private constructor(
             .firstOrNull { it.startsWith("content-length:", ignoreCase = true) }
             ?.substringAfter(':')?.trim()
             ?.let { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: throw BadRequest(400) } ?: 0
-        if (length > MAX_BODY) throw BadRequest(413)
+        // Platz für den Rumpf gibt es nur mit gültigem Schlüssel.
+        if (length > (if (hasKey(target)) pages.maxBody else 0)) throw BadRequest(413)
         val body = ByteArray(length)
         var read = 0
         while (read < length) {
@@ -142,10 +146,15 @@ class PhoneServer private constructor(
         return RawRequest(method, target, body.toString(Charsets.UTF_8))
     }
 
+    private fun pathOf(target: String): String = target.substringBefore('?').trim('/')
+
+    /** Gleich lange vergleichen, egal wo der erste Unterschied liegt. */
+    private fun hasKey(target: String): Boolean =
+        MessageDigest.isEqual(pathOf(target).substringBefore('/').toByteArray(), token.toByteArray())
+
     private fun answer(raw: RawRequest): PhoneResponse {
-        val path = raw.target.substringBefore('?').trim('/')
-        // Gleich lange vergleichen, egal wo der erste Unterschied liegt.
-        if (!MessageDigest.isEqual(path.substringBefore('/').toByteArray(), token.toByteArray())) return PhoneResponse.notFound()
+        val path = pathOf(raw.target)
+        if (!hasKey(raw.target)) return PhoneResponse.notFound()
         if (raw.method != "GET" && raw.method != "POST") throw BadRequest(405)
         _contacted.value = true
         val form = if (raw.method == "POST") parseForm(raw.body) else emptyMap()
@@ -208,7 +217,6 @@ class PhoneServer private constructor(
         private const val ACCEPT_RETRY_MS = 200L
         private const val LINGER_MS = 20_000L
         private const val MAX_HEAD = 16 * 1024
-        private const val MAX_BODY = 16 * 1024
         private const val TOKEN_LENGTH = 10
         /** Ohne leicht verwechselbare Zeichen - zur Not tippt man die Adresse ab. */
         private const val TOKEN_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"

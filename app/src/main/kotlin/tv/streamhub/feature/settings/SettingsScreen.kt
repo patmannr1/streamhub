@@ -38,10 +38,13 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import tv.streamhub.BuildConfig
+import tv.streamhub.R
 import tv.streamhub.core.apps.InstalledApp
 import tv.streamhub.core.apps.StreamingApp
 import tv.streamhub.core.apps.StreamingAppChoice
 import tv.streamhub.core.apps.StreamingApps
+import tv.streamhub.core.designsystem.ContextMenu
+import tv.streamhub.core.designsystem.MenuAction
 import tv.streamhub.core.designsystem.StreamHubButtons
 import tv.streamhub.core.designsystem.StreamHubTextField
 import tv.streamhub.core.designsystem.tvSafePadding
@@ -49,6 +52,8 @@ import tv.streamhub.core.epg.EpgImportState
 import tv.streamhub.core.player.AudioOutput
 import tv.streamhub.core.player.AudioOutputMode
 import tv.streamhub.core.player.DisplayModeSwitcher
+import tv.streamhub.core.provider.ProviderIds
+import tv.streamhub.core.provider.TvProvider
 import tv.streamhub.core.remote.RemoteControl
 import tv.streamhub.core.security.ConfiguredSources
 import tv.streamhub.feature.common.LocalSources
@@ -57,6 +62,7 @@ import tv.streamhub.core.festive.Festival
 import tv.streamhub.core.settings.HomeLayout
 import tv.streamhub.core.settings.HomeRowKind
 import tv.streamhub.core.sync.SyncState
+import tv.streamhub.core.tvhome.WatchNextRow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -84,11 +90,17 @@ fun SettingsScreen(
     onReloadChannels: () -> Unit = {},
     /** Baut die Statusseite (Konto, Emby, Server, andere Geräte, Protokoll); null = ohne Abschnitt. */
     statusProvider: (suspend () -> StatusReport)? = null,
-    /** IPTV-Anbieter nachträglich einrichten. */
+    /** Fernsehanbieter (auch einen weiteren) nachträglich einrichten. */
     onAddIptv: () -> Unit = {},
+    /** Zugangsdaten eines Fernsehanbieters ändern. */
+    onEditProvider: (TvProvider) -> Unit = {},
+    /** Gleich wird dieser Fernsehanbieter von diesem Gerät entfernt. */
+    onRemoveProvider: (slot: Int) -> Unit = {},
     /** Medienserver nachträglich einrichten. */
     onAddMediaServer: () -> Unit = {},
     onReportProblem: () -> Unit = {},
+    /** "Sichern und übertragen" öffnen. */
+    onBackup: () -> Unit = {},
     /** Festliche Deko sofort zeigen, auch außerhalb der Festtage. */
     onPreviewFestival: (Festival, FestiveStyle) -> Unit = { _, _ -> },
     /** Apps dieses Geräts für die Streaming-Leiste; null = noch nicht gelesen. */
@@ -99,6 +111,9 @@ fun SettingsScreen(
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val hiddenItems by viewModel.hiddenItems.collectAsStateWithLifecycle()
+    val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val providerLabels = remember(providers) { TvProvider.labels(providers) }
+    val removingProvider by viewModel.removingProvider.collectAsStateWithLifecycle()
     var address by rememberSaveable { mutableStateOf<String?>(null) }
     val firstFocus = remember { FocusRequester() }
 
@@ -242,12 +257,31 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.widthIn(max = 760.dp),
         )
+        val homeContext = LocalContext.current
+        if (remember { WatchNextRow.isSupported(homeContext) }) {
+            Button(
+                onClick = { viewModel.setTvHomeRow(!appSettings.tvHomeRow) },
+                colors = StreamHubButtons.secondary(),
+                shape = StreamHubButtons.shape(),
+            ) {
+                Text(text = if (appSettings.tvHomeRow) "Weiterschauen auf dem Startbildschirm: an" else "Weiterschauen auf dem Startbildschirm: aus")
+            }
+            Text(
+                text = "Angefangene Filme und Folgen stehen dann auch auf dem Startbildschirm deines Fernsehers, in der Zeile mit den " +
+                    "angefangenen Titeln aller Apps. Ob es die Zeile gibt, hängt vom Gerät ab.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(max = 760.dp),
+            )
+        }
         Text(
             text = "Texte von Wikipedia und TVmaze: Auszüge, Lizenz CC BY-SA 4.0 (creativecommons.org/licenses/by-sa/4.0)",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.widthIn(max = 760.dp),
         )
+
+        SubtitleSection(look = appSettings.subtitleLook, onChange = viewModel::setSubtitleLook)
 
         Text(
             text = "Startseite",
@@ -332,13 +366,43 @@ fun SettingsScreen(
                     colors = StreamHubButtons.secondary(),
                     shape = StreamHubButtons.shape(),
                 ) {
-                    Text(text = (if (pref.key.startsWith("cat:")) "Kategorie: " else "Sender: ") + pref.label)
+                    val provider = if (providers.size > 1) ProviderIds.slotOfKey(pref.key)?.let(providerLabels::get) else null
+                    Text(text = (if (pref.key.startsWith("cat:")) "Kategorie: " else "Sender: ") + pref.label + provider?.let { "  ·  $it" }.orEmpty())
                 }
             }
         }
         }
 
-        SourcesSection(sources = sources, onAddIptv = onAddIptv, onAddMediaServer = onAddMediaServer)
+        SourcesSection(
+            sources = sources,
+            providers = providers,
+            labels = providerLabels,
+            removing = removingProvider,
+            onAddIptv = onAddIptv,
+            onAddMediaServer = onAddMediaServer,
+            onEditProvider = onEditProvider,
+            onRenameProvider = viewModel::renameProvider,
+            onRemoveProvider = { slot ->
+                onRemoveProvider(slot)
+                viewModel.removeProvider(slot)
+            },
+        )
+
+        Text(
+            text = "Sichern und übertragen",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            text = "Zugänge, Favoriten, Weiterschauen und Startseite per Handy in eine Datei sichern und auf einem anderen Gerät einspielen.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(max = 760.dp),
+        )
+        Button(onClick = onBackup, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+            Text(text = "Sichern oder einspielen")
+        }
 
         Text(
             text = "Heimserver (optional)",
@@ -638,7 +702,17 @@ private fun AppToggles(apps: List<StreamingApp>, choice: StreamingAppChoice, onS
 
 /** Welche Quellen eingerichtet sind - und Knöpfe, um eine fehlende nachzuholen. */
 @Composable
-private fun SourcesSection(sources: ConfiguredSources, onAddIptv: () -> Unit, onAddMediaServer: () -> Unit) {
+private fun SourcesSection(
+    sources: ConfiguredSources,
+    providers: List<TvProvider>,
+    labels: Map<Int, String>,
+    removing: Int?,
+    onAddIptv: () -> Unit,
+    onAddMediaServer: () -> Unit,
+    onEditProvider: (TvProvider) -> Unit,
+    onRenameProvider: (slot: Int, name: String) -> Unit,
+    onRemoveProvider: (slot: Int) -> Unit,
+) {
     Text(
         text = "Quellen",
         style = MaterialTheme.typography.titleMedium,
@@ -646,7 +720,11 @@ private fun SourcesSection(sources: ConfiguredSources, onAddIptv: () -> Unit, on
         modifier = Modifier.padding(top = 8.dp),
     )
     Text(
-        text = (if (sources.iptv) "Fernsehanbieter: eingerichtet" else "Fernsehanbieter: nicht eingerichtet") +
+        text = when {
+            !sources.iptv -> "Fernsehanbieter: nicht eingerichtet"
+            providers.size > 1 -> "Fernsehanbieter: ${providers.size} eingerichtet"
+            else -> "Fernsehanbieter: eingerichtet"
+        } +
             "  ·  " +
             (if (sources.mediaServer) "Medienserver: eingerichtet" else "Medienserver: nicht eingerichtet") +
             "  ·  " +
@@ -660,6 +738,23 @@ private fun SourcesSection(sources: ConfiguredSources, onAddIptv: () -> Unit, on
             Text(text = "Fernsehanbieter einrichten (Xtream oder M3U-Liste)")
         }
     }
+    providers.forEach { provider ->
+        key(provider.slot) {
+            ProviderEntry(
+                provider = provider,
+                label = labels[provider.slot].orEmpty(),
+                removing = removing == provider.slot,
+                onEdit = { onEditProvider(provider) },
+                onRename = { onRenameProvider(provider.slot, it) },
+                onRemove = { onRemoveProvider(provider.slot) },
+            )
+        }
+    }
+    if (providers.isNotEmpty() && providers.size < ProviderIds.SLOTS.count()) {
+        Button(onClick = onAddIptv, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+            Text(text = "Weiteren Fernsehanbieter hinzufügen")
+        }
+    }
     if (!sources.share) {
         Button(onClick = onAddIptv, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
             Text(text = "Netzwerkordner einrichten (PC oder NAS)")
@@ -669,6 +764,83 @@ private fun SourcesSection(sources: ConfiguredSources, onAddIptv: () -> Unit, on
         Button(onClick = onAddMediaServer, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
             Text(text = "Medienserver einrichten (Emby oder Jellyfin)")
         }
+    }
+}
+
+/** Ein eingerichteter Fernsehanbieter: Name und Server, darunter ändern, umbenennen, entfernen. */
+@Composable
+private fun ProviderEntry(
+    provider: TvProvider,
+    label: String,
+    removing: Boolean,
+    onEdit: () -> Unit,
+    onRename: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    var newName by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmRemoval by remember { mutableStateOf(false) }
+    val nameFocus = remember { FocusRequester() }
+    val host = TvProvider.hostOf(provider.credentials.serverUrl)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = label, style = MaterialTheme.typography.titleSmall)
+        Text(
+            text = listOfNotNull(
+                if (provider.credentials.isPlaylist) "M3U-Liste" else "Xtream",
+                host.takeIf { it != label },
+                "wird entfernt…".takeIf { removing },
+            ).joinToString("  ·  "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = { if (!removing) onEdit() }, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+                Text(text = "Zugang ändern")
+            }
+            Button(
+                onClick = { newName = if (newName == null) provider.name.orEmpty() else null },
+                colors = StreamHubButtons.secondary(),
+                shape = StreamHubButtons.shape(),
+            ) {
+                Text(text = if (newName == null) "Umbenennen" else "Nicht umbenennen")
+            }
+            Button(onClick = { if (!removing) confirmRemoval = true }, colors = StreamHubButtons.secondary(), shape = StreamHubButtons.shape()) {
+                Text(text = "Entfernen")
+            }
+        }
+        newName?.let { name ->
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                runCatching { nameFocus.requestFocus() }
+            }
+            StreamHubTextField(
+                value = name,
+                onValueChange = { newName = it },
+                placeholder = "Name – leer = $host",
+                modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp).focusRequester(nameFocus),
+            )
+            Button(
+                onClick = {
+                    onRename(name)
+                    newName = null
+                },
+                colors = StreamHubButtons.primary(),
+                shape = StreamHubButtons.shape(),
+            ) {
+                Text(text = "Namen speichern")
+            }
+        }
+    }
+    if (confirmRemoval) {
+        ContextMenu(
+            title = "„$label“ entfernen?",
+            subtitle = "Zugang, Sender, Filme, Serien, Favoriten und Verlauf dieses Anbieters werden von diesem Gerät gelöscht.",
+            subtitleLines = 3,
+            actions = listOf(
+                MenuAction("Behalten", R.drawable.ic_replay) {},
+                MenuAction("Entfernen", R.drawable.ic_close, onRemove),
+            ),
+            onDismiss = { confirmRemoval = false },
+        )
     }
 }
 

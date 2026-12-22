@@ -1,6 +1,5 @@
 package tv.streamhub.feature.home
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -28,11 +27,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,17 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -122,6 +112,15 @@ import tv.streamhub.feature.common.AppSection
 import tv.streamhub.feature.common.LocalSources
 import tv.streamhub.feature.livetv.progressFraction
 import tv.streamhub.feature.mymedia.embyTileVariant
+import tv.streamhub.core.livetv.FavoriteOrder
+import tv.streamhub.feature.common.MoveDirection
+import tv.streamhub.feature.common.MovingOverlay
+import tv.streamhub.feature.common.TileMoverEffects
+import tv.streamhub.feature.common.keepPosition
+import tv.streamhub.feature.common.movableTile
+import tv.streamhub.feature.common.moveKeys
+import tv.streamhub.feature.common.moveTile
+import tv.streamhub.feature.common.rememberTileMover
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -212,6 +211,8 @@ fun HomeScreen(
     onForgetEntry: (WatchHistoryEntity) -> Unit,
     /** Favorit an/aus für den Sender dieser Variante. */
     onToggleChannelFavorite: (streamId: Int) -> Unit,
+    /** Lieblingssender umsortiert: streamIds aller Favoriten in der neuen Reihenfolge. */
+    onArrangeFavorites: (List<Int>) -> Unit,
     onOpenMediaFavorite: (MediaFavoriteEntity) -> Unit,
     onToggleMediaFavorite: (MediaFavoriteEntity) -> Unit,
     /** Streaming-Leiste: die Apps dieses Geräts; null = noch nicht gelesen. */
@@ -225,7 +226,7 @@ fun HomeScreen(
     val continueWatching by viewModel.continueWatching.collectAsState()
     val recentlyWatched by viewModel.recentlyWatched.collectAsState()
     val recentChannels by viewModel.recentChannels.collectAsState()
-    val favoriteChannels by viewModel.favoriteChannels.collectAsState()
+    val savedFavoriteChannels by viewModel.favoriteChannels.collectAsState()
     val channelNowPlaying by viewModel.channelNowPlaying.collectAsState()
     val newMovies by viewModel.newMovies.collectAsState()
     val newSeries by viewModel.newSeries.collectAsState()
@@ -259,40 +260,40 @@ fun HomeScreen(
 
     val appSettings = LocalAppSettings.current
     val layout = appSettings.homeLayout
-    // App, die gerade verschoben wird (Paketname). Die neue Reihenfolge gilt sofort hier und wird
-    // erst am Ende gespeichert; bis die Einstellung zurückkommt, bleibt sie stehen - sonst spränge
-    // die Leiste kurz auf den alten Stand.
-    var movingApp by remember { mutableStateOf<String?>(null) }
-    var newAppOrder by remember { mutableStateOf<List<String>?>(null) }
-    val appChoice = newAppOrder?.let { appSettings.streamingApps.copy(order = it) } ?: appSettings.streamingApps
+    val appMover = rememberTileMover(onSave = onArrangeApps)
+    val appChoice = appMover.order?.let { appSettings.streamingApps.copy(order = it) } ?: appSettings.streamingApps
     val streamingApps = remember(installedApps, appChoice) {
         installedApps?.let { StreamingApps.shown(it, appChoice) }
     }
-    LaunchedEffect(appSettings.streamingApps.order) { if (movingApp == null) newAppOrder = null }
-    fun finishMovingApp() {
-        if (movingApp == null) return
-        movingApp = null
-        newAppOrder?.let(onArrangeApps)
-    }
-    BackHandler(enabled = movingApp != null) { finishMovingApp() }
-    // Per Sprachbefehl weggeschaltet oder die App gerade deinstalliert: nicht im Verschieben hängen bleiben.
-    DisposableEffect(Unit) { onDispose { finishMovingApp() } }
-    LaunchedEffect(streamingApps) { if (streamingApps?.none { it.packageName == movingApp } == true) finishMovingApp() }
+    TileMoverEffects(appMover, saved = appSettings.streamingApps.order, shown = streamingApps?.map { it.packageName })
     val appRowState = rememberLazyListState()
-    val movingTile = remember { BringIntoViewRequester() }
-    LaunchedEffect(newAppOrder) {
-        if (movingApp == null) return@LaunchedEffect
-        // Erst nach der Messung sitzt die Kachel am neuen Platz.
-        withFrameNanos { }
-        movingTile.bringIntoView()
-    }
-    fun moveApp(delta: Int) {
-        val moved = StreamingApps.move(installedApps ?: return, appChoice, movingApp ?: return, delta)
+    fun moveApp(direction: MoveDirection) {
+        val delta = when (direction) {
+            MoveDirection.LEFT -> -1
+            MoveDirection.RIGHT -> 1
+            else -> return
+        }
+        val moved = StreamingApps.move(installedApps ?: return, appChoice, appMover.moving ?: return, delta)
         if (moved.order == appChoice.order) return
-        // Sonst folgt die Leiste der Kachel, die links am Rand stand, statt stehen zu bleiben.
-        appRowState.requestScrollToItem(appRowState.firstVisibleItemIndex, appRowState.firstVisibleItemScrollOffset)
-        newAppOrder = moved.order
+        appRowState.keepPosition()
+        appMover.arrange(moved.order)
     }
+
+    val favoriteMover = rememberTileMover(onSave = onArrangeFavorites)
+    val favoriteChannels = remember(savedFavoriteChannels, favoriteMover.order) {
+        FavoriteOrder.sort(savedFavoriteChannels, favoriteMover.order.orEmpty()) { it.streamId }
+    }
+    val homeFavorites = favoriteChannels.take(MAX_FAVORITES_ON_HOME)
+    TileMoverEffects(favoriteMover, saved = savedFavoriteChannels.map { it.streamId }, shown = homeFavorites.map { it.streamId })
+    val favoriteRowState = rememberLazyListState()
+    fun moveFavorite(direction: MoveDirection) {
+        val order = favoriteChannels.map { it.streamId }
+        val moved = moveTile(order, favoriteMover.moving ?: return, direction, count = homeFavorites.size)
+        if (moved == order) return
+        favoriteRowState.keepPosition()
+        favoriteMover.arrange(moved)
+    }
+
     // Die erste Zeile, die es gerade gibt - in der eingestellten Reihenfolge.
     val firstRow = if (elsewhere != null) {
         HomeRow.Elsewhere
@@ -467,38 +468,18 @@ fun HomeScreen(
                             CompositionLocalProvider(LocalBringIntoViewSpec provides tvBringIntoViewSpec) {
                                 LazyRow(
                                     state = appRowState,
-                                    modifier = trackRowFocus(HomeRow.StreamingApps).onPreviewKeyEvent { event ->
-                                        // Beim Verschieben bleibt der Fokus auf der Kachel: links/rechts schieben,
-                                        // hoch/runter tun nichts. OK landet bei der Kachel, ZURÜCK beim BackHandler.
-                                        if (movingApp == null) return@onPreviewKeyEvent false
-                                        val delta = when (event.key) {
-                                            Key.DirectionLeft -> -1
-                                            Key.DirectionRight -> 1
-                                            Key.DirectionUp, Key.DirectionDown -> 0
-                                            else -> return@onPreviewKeyEvent false
-                                        }
-                                        if (event.type == KeyEventType.KeyDown && delta != 0) moveApp(delta)
-                                        true
-                                    },
+                                    modifier = trackRowFocus(HomeRow.StreamingApps).moveKeys(appMover, ::moveApp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     contentPadding = APP_ROW_PADDING,
                                 ) {
                                     itemsIndexed(streamingApps, key = { _, app -> app.packageName }) { index, app ->
-                                        val moving = app.packageName == movingApp
                                         StreamingAppTile(
                                             app = app,
                                             appArt = appArt,
-                                            moving = moving,
-                                            onClick = { if (movingApp != null) finishMovingApp() else onOpenApp(app) },
-                                            onLongClick = { if (movingApp != null) finishMovingApp() else menu = HomeMenu.App(app) },
-                                            modifier = firstTileModifier(HomeRow.StreamingApps, index).then(
-                                                when {
-                                                    moving -> Modifier.bringIntoViewRequester(movingTile)
-                                                    // Die anderen rücken sichtbar zur Seite.
-                                                    movingApp != null -> Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
-                                                    else -> Modifier
-                                                },
-                                            ),
+                                            moving = app.packageName == appMover.moving,
+                                            onClick = { if (appMover.moving != null) appMover.finish() else onOpenApp(app) },
+                                            onLongClick = { if (appMover.moving != null) appMover.finish() else menu = HomeMenu.App(app) },
+                                            modifier = firstTileModifier(HomeRow.StreamingApps, index).then(movableTile(appMover, app.packageName)),
                                         )
                                     }
                                 }
@@ -555,15 +536,21 @@ fun HomeScreen(
                     }
                     HomeRowKind.FAVORITES -> {
                     if (favoriteChannels.isNotEmpty()) {
-                        homeRow(title = "Favoriten", rowSpec = tvBringIntoViewSpec, rowModifier = trackRowFocus(HomeRow.Favorites)) {
-                            itemsIndexed(favoriteChannels.take(MAX_FAVORITES_ON_HOME), key = { _, c -> "fav_${c.streamId}" }) { index, channel ->
+                        homeRow(
+                            title = "Favoriten",
+                            rowSpec = tvBringIntoViewSpec,
+                            rowModifier = trackRowFocus(HomeRow.Favorites).moveKeys(favoriteMover, ::moveFavorite),
+                            rowState = favoriteRowState,
+                        ) {
+                            itemsIndexed(homeFavorites, key = { _, c -> "fav_${c.streamId}" }) { index, channel ->
                                 ChannelNowTile(
                                     title = channel.name,
                                     logoUrl = channel.streamIcon,
                                     nowPlaying = channelNowPlaying[channel.streamId],
-                                    onClick = { onPlayChannel(channel) },
-                                    onLongClick = { menu = HomeMenu.Favorite(channel) },
-                                    modifier = firstTileModifier(HomeRow.Favorites, index),
+                                    moving = channel.streamId == favoriteMover.moving,
+                                    onClick = { if (favoriteMover.moving != null) favoriteMover.finish() else onPlayChannel(channel) },
+                                    onLongClick = { if (favoriteMover.moving != null) favoriteMover.finish() else menu = HomeMenu.Favorite(channel) },
+                                    modifier = firstTileModifier(HomeRow.Favorites, index).then(movableTile(favoriteMover, channel.streamId)),
                                 )
                             }
                         }
@@ -799,15 +786,17 @@ fun HomeScreen(
                 )
                 is HomeMenu.App -> listOfNotNull(
                     MenuAction("Öffnen", R.drawable.ic_play) { onOpenApp(request.app) },
-                    MenuAction("Verschieben", R.drawable.ic_sort) { movingApp = request.app.packageName }
+                    MenuAction("Verschieben", R.drawable.ic_sort) { appMover.start(request.app.packageName) }
                         .takeIf { streamingApps.orEmpty().size > 1 },
                     MenuAction("Ausblenden", R.drawable.ic_close) {
                         refocusRow = HomeRow.StreamingApps
                         onHideApp(request.app)
                     },
                 )
-                is HomeMenu.Favorite -> listOf(
+                is HomeMenu.Favorite -> listOfNotNull(
                     MenuAction("Ansehen", R.drawable.ic_play) { onPlayChannel(request.channel) },
+                    MenuAction("Verschieben", R.drawable.ic_sort) { favoriteMover.start(request.channel.streamId) }
+                        .takeIf { homeFavorites.size > 1 },
                     favoriteAction(isFavorite = true) {
                         // Die Kachel verschwindet - Fokus in der Zeile halten (siehe refocusRow).
                         refocusRow = HomeRow.Favorites
@@ -832,6 +821,8 @@ private fun LazyListScope.homeRow(
     title: String,
     rowSpec: BringIntoViewSpec,
     rowModifier: Modifier,
+    /** Nur für Zeilen, deren Rollstand von außen gebraucht wird (Verschieben). */
+    rowState: LazyListState? = null,
     content: LazyListScope.() -> Unit,
 ) {
     item(key = "$title-title") {
@@ -845,6 +836,7 @@ private fun LazyListScope.homeRow(
         // von der Row abgeschnitten. Horizontal wieder das TV-Pivot-Scrollen (siehe oben).
         CompositionLocalProvider(LocalBringIntoViewSpec provides rowSpec) {
             LazyRow(
+                state = rowState ?: rememberLazyListState(),
                 modifier = rowModifier,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(start = TvSafeArea.horizontal, end = TvSafeArea.horizontal, top = 8.dp, bottom = 8.dp),
@@ -1150,22 +1142,7 @@ private fun AppPicture(name: String, art: AppArt) {
     }
 }
 
-/** "◀ OK ▶" über der Kachel, die gerade verschoben wird. */
-@Composable
-private fun MovingOverlay() {
-    Row(
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 6.dp),
-    ) {
-        val arrow = painterResource(R.drawable.ic_play)
-        Icon(painter = arrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp).rotate(180f))
-        Text(text = "OK", style = MaterialTheme.typography.labelLarge, color = Color.White)
-        Icon(painter = arrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
-    }
-}
-
-/** Letzter Sender als Kachel: Logo, Sendername, laufende Sendung und deren Fortschritt. */
+/** Sender als Kachel: Logo, Sendername, laufende Sendung und deren Fortschritt. [moving] wie bei [StreamingAppTile]. */
 @Composable
 private fun ChannelNowTile(
     title: String,
@@ -1173,6 +1150,7 @@ private fun ChannelNowTile(
     nowPlaying: NowPlayingInfo?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    moving: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onFocused: () -> Unit = {},
 ) {
@@ -1193,30 +1171,33 @@ private fun ChannelNowTile(
         scale = StreamHubFocus.cardScale(),
         border = StreamHubFocus.cardBorder(StreamHubShapes.chrome),
     ) {
-        Row(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                ChannelLogo(url = logoUrl, name = title, modifier = Modifier.fillMaxSize())
-            }
-            Column(modifier = Modifier.padding(start = 10.dp).fillMaxSize()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = nowPlaying?.title ?: "Live",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                if (nowPlaying != null) {
-                    ProgressBar(fraction = nowPlaying.progressFraction(), modifier = Modifier.fillMaxWidth())
+        Box(modifier = Modifier.fillMaxSize()) {
+            Row(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    ChannelLogo(url = logoUrl, name = title, modifier = Modifier.fillMaxSize())
+                }
+                Column(modifier = Modifier.padding(start = 10.dp).fillMaxSize()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = nowPlaying?.title ?: "Live",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (nowPlaying != null) {
+                        ProgressBar(fraction = nowPlaying.progressFraction(), modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
+            if (moving) MovingOverlay()
         }
     }
 }

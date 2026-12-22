@@ -1,6 +1,7 @@
 package tv.streamhub.core.epg
 
 import android.content.Context
+import tv.streamhub.core.provider.ProviderIds
 import java.text.Normalizer
 
 /**
@@ -82,6 +83,9 @@ class ExtraEpgMap(context: Context) {
     }.toMap()
 
     fun extraFor(streamId: Int): String? = (prefs.getString(streamId.toString(), null))?.substringAfter('\t', "")?.takeIf { it.isNotEmpty() }
+
+    /** Der Anbieter auf [slot] ist entfernt. */
+    fun forget(slot: Int) = replace(all().filterKeys { ProviderIds.slotOf(it) != slot })
 
     fun replace(entries: Map<Int, Entry>) {
         prefs.edit().clear().apply {

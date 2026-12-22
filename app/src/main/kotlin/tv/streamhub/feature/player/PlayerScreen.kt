@@ -124,10 +124,13 @@ import tv.streamhub.core.player.AudioOutput
 import tv.streamhub.core.player.AudioOutputMode
 import tv.streamhub.core.player.AudioTrackPolicy
 import tv.streamhub.core.player.DispatcharrLive
+import tv.streamhub.core.player.IntroSpan
 import tv.streamhub.core.player.ByteCounter
 import tv.streamhub.core.player.dispatcharrMediaSource
 import tv.streamhub.core.player.SleepControl
 import tv.streamhub.core.player.SleepTimer
+import tv.streamhub.core.player.SubtitleLook
+import tv.streamhub.core.player.applyLook
 import tv.streamhub.core.player.StreamHubRenderersFactory
 import tv.streamhub.core.player.LiveFeedStats
 import tv.streamhub.core.player.LiveLoadControl
@@ -340,6 +343,10 @@ fun PlayerScreen(
     mini: Boolean = false,
     /** Schlaf-Timer; null = ohne. */
     sleep: SleepControl? = null,
+    /** Wo der Vorspann liegt (Emby/Jellyfin) - ergibt den Knopf "Intro überspringen"; null = keiner bekannt. */
+    introProvider: (suspend () -> IntroSpan?)? = null,
+    /** Aussehen der Untertitel im Untertitel-Menü geändert - der Aufrufer speichert es als Einstellung. */
+    onSubtitleLook: ((SubtitleLook) -> Unit)? = null,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -347,6 +354,7 @@ fun PlayerScreen(
     val isTimeshift = target.sourceType == "LIVE_TIMESHIFT"
     // Einstellung "Tonausgabe" gilt je Player: eine Änderung greift ab der nächsten Wiedergabe.
     val audioOutputMode = LocalAppSettings.current.audioOutput
+    val subtitleLook = LocalAppSettings.current.subtitleLook
     val audioCapabilities = remember {
         AudioOutput.effectiveCapabilities(context, audioOutputMode, AudioOutput.currentCapabilities(context))
     }
@@ -444,7 +452,7 @@ fun PlayerScreen(
      * die Adresse. streamUrl bleibt dabei die Anbieter-Adresse - für Verlauf, Varianten und Zapping.
      */
     fun loadStream() {
-        val shared = if (isLive) DispatcharrLive.urlFor(streamUrl) else null
+        val shared = if (isLive) DispatcharrLive.urlFor(target.liveStreamId(), streamUrl) else null
         dispatcharrUrl = shared
         val live = if (isLive && shared == null) {
             liveHlsMediaSource(context, streamUrl, feedStats) { EventLog.log("anbieter", "„${target.title}“: $it") }
@@ -496,6 +504,9 @@ fun PlayerScreen(
     var manualAudioChoice by remember { mutableStateOf(false) }
     // Sekunden bis zum automatischen Start der nächsten Folge; null = kein Countdown aktiv.
     var endedCountdown by remember { mutableStateOf<Int?>(null) }
+    // Vorspann dieser Folge laut Medienserver, und ob der Knopf dafür schon weggedrückt wurde.
+    var intro by remember { mutableStateOf<IntroSpan?>(null) }
+    var introDismissed by remember { mutableStateOf(false) }
     var videoResolution by remember { mutableStateOf<String?>(null) }
     // Bildrate aus der eigenen Messung - bei Live-Sendern steht im Format keine.
     val videoInfo = videoResolution?.let { resolution ->
@@ -1261,6 +1272,8 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(target.contentKey) { intro = introProvider?.invoke() }
+
     LaunchedEffect(nowPlayingProvider) {
         val provider = nowPlayingProvider ?: return@LaunchedEffect
         while (isActive) {
@@ -1270,6 +1283,10 @@ fun PlayerScreen(
             delay(untilEnd.coerceAtLeast(60_000))
         }
     }
+
+    // Nur, solange OK und Zurück der Wiedergabe gehören - in Leiste oder Menü gelten sie der Auswahl.
+    val introOffered = !mini && !introDismissed && endedCountdown == null && sleep?.secondsLeft == null &&
+        openMenu == null && !channelPanelOpen && focusZone == PlayerZone.Seek && intro?.offeredAt(positionMs, overlayVisible) == true
 
     Box(
         modifier = Modifier
@@ -1330,6 +1347,19 @@ fun PlayerScreen(
                                 sleep.onSet(SleepTimer.inMinutes(SleepTimer.EXTEND_MIN, SystemClock.elapsedRealtime()))
                                 shownNotice = "Es geht ${SleepTimer.EXTEND_MIN} Minuten weiter"
                             }
+                            return@onKeyEvent true
+                        }
+                    }
+                }
+                if (introOffered) {
+                    val isDown = event.type == KeyEventType.KeyDown
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_BACK -> {
+                            if (isDown) introDismissed = true
+                            return@onKeyEvent true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            if (isDown) intro?.let { exoPlayer.seekTo(it.endMs); positionMs = it.endMs }
                             return@onKeyEvent true
                         }
                     }
@@ -1461,6 +1491,7 @@ fun PlayerScreen(
                     isFocusableInTouchMode = false
                 }
             },
+            update = { view -> view.subtitleView?.applyLook(subtitleLook) },
         )
 
         if ((playbackState == Player.STATE_BUFFERING || awaitingAudioRestart || connecting) && !playbackFailed) {
@@ -1693,9 +1724,22 @@ fun PlayerScreen(
                         openMenu = null
                         runCatching { actionsFocus.requestFocus() }
                     }
-                    TrackMenu.Subtitles -> subtitleEntries(tracks, exoPlayer) {
-                        openMenu = null
-                        runCatching { actionsFocus.requestFocus() }
+                    TrackMenu.Subtitles -> {
+                        val trackEntries = subtitleEntries(tracks, exoPlayer) {
+                            openMenu = null
+                            runCatching { actionsFocus.requestFocus() }
+                        }
+                        // Aussehen: schaltet reihum weiter, das Menü bleibt offen - so sieht man die Wirkung im Bild.
+                        val setLook = onSubtitleLook
+                        if (trackEntries.isEmpty() || setLook == null) {
+                            trackEntries
+                        } else {
+                            trackEntries + listOf(
+                                TrackEntry("Größe: ${subtitleLook.size.label}", false) { setLook(subtitleLook.nextSize()) },
+                                TrackEntry("Farbe: ${subtitleLook.color.label}", false) { setLook(subtitleLook.nextColor()) },
+                                TrackEntry("Hintergrund: ${subtitleLook.background.label}", false) { setLook(subtitleLook.nextBackground()) },
+                            )
+                        }
                     }
                     TrackMenu.Archive -> {
                         val programs = archivePrograms
@@ -1868,6 +1912,29 @@ fun PlayerScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            if (introOffered) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = TvSafeArea.horizontal, bottom = TvSafeArea.vertical + 112.dp),
+                    shape = StreamHubShapes.chrome,
+                    colors = SurfaceDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                        Text(text = "Intro überspringen", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "OK überspringen  ·  Zurück ausblenden",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
                 }

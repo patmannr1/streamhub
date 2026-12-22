@@ -61,6 +61,7 @@ fun ContextMenu(
     actions: List<MenuAction>,
     onDismiss: () -> Unit,
     subtitle: String? = null,
+    subtitleLines: Int = 1,
 ) {
     var armed by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
@@ -116,7 +117,7 @@ fun ContextMenu(
                         text = subtitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = subtitleLines,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                     )

@@ -70,6 +70,29 @@ class PhoneServerTest {
         assertTrue("danach geht es weiter", get("/$token").startsWith("HTTP/1.1 200"))
     }
 
+    @Test fun largeUploadsNeedTheKeyAndAPageThatWantsThem() {
+        val wide = object : PhonePages {
+            override val maxBody = 200_000
+            override fun respond(request: PhoneRequest, base: String) = PhoneResponse.page("n=${request.form["datei"]?.length}")
+        }
+        val body = "datei=" + "x".repeat(150_000)
+        assertTrue(post("/$token", body.take(0), length = 150_000).startsWith("HTTP/1.1 413"))
+        PhoneServer.start(InetAddress.getLoopbackAddress(), wide).use { other ->
+            val otherPort = other.url.substringAfterLast(':').substringBefore('/').toInt()
+            fun upload(path: String, text: String) = Socket(InetAddress.getLoopbackAddress(), otherPort).use { socket ->
+                socket.soTimeout = 3_000
+                socket.getOutputStream().apply {
+                    write("POST $path HTTP/1.1\r\nContent-Length: ${body.length}\r\n\r\n$text".toByteArray())
+                    flush()
+                }
+                socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+            }
+            assertTrue(upload("/${other.url.substringAfterLast('/')}", body).endsWith("n=150000"))
+            // Ohne Schlüssel wird schon am Kopf abgewiesen - der Rumpf käme gar nicht mehr an.
+            assertTrue(upload("/falsch", "").startsWith("HTTP/1.1 413"))
+        }
+    }
+
     @Test fun idleConnectionsDoNotBlockTheNextOne() {
         val idle = List(3) { Socket(InetAddress.getLoopbackAddress(), port) }
         try {

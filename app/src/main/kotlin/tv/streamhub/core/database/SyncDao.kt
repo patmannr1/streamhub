@@ -11,6 +11,9 @@ interface SyncDao {
     @Query("SELECT * FROM sync_tombstones WHERE kind = :kind")
     suspend fun tombstones(kind: String): List<SyncTombstoneEntity>
 
+    @Query("SELECT * FROM sync_tombstones")
+    suspend fun allTombstones(): List<SyncTombstoneEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addTombstone(tombstone: SyncTombstoneEntity)
 

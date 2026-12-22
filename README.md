@@ -6,7 +6,8 @@ einer Stelle zusammenbringt. Bedient wird sie ganz mit der Fernbedienung.
 StreamHub bringt **keine Inhalte mit**. Man verbindet die App mit eigenen Quellen:
 
 - **Fernsehanbieter** über Xtream-Codes-Zugang (Live TV, Filme, Serien, Programmführer, Archiv)
-  oder über eine **M3U-Wiedergabeliste** mit beliebiger XMLTV-Programmadresse
+  oder über eine **M3U-Wiedergabeliste** mit beliebiger XMLTV-Programmadresse - auch mehrere
+  Anbieter nebeneinander
 - **Medienserver**: Emby oder Jellyfin
 - **Netzwerkordner** (SMB) auf einem PC oder NAS - Filme, Serien und Musik direkt aus Ordnern
 

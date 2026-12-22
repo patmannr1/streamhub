@@ -2,6 +2,9 @@ package tv.streamhub.feature.setup
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import tv.streamhub.core.livetv.M3uPlaylist
+import tv.streamhub.core.provider.ProviderIds
+import tv.streamhub.core.provider.TvProvider
 import tv.streamhub.core.repository.EmbyLoginResult
 import tv.streamhub.core.repository.EmbyRepository
 import tv.streamhub.core.repository.XtreamLoginResult
@@ -12,6 +15,8 @@ import tv.streamhub.core.security.ShareCredentials
 import tv.streamhub.core.share.ShareAddress
 import tv.streamhub.core.share.SmbShare
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import tv.streamhub.core.security.XtreamCredentials
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,7 +32,7 @@ sealed interface SetupUiState {
 
 /**
  * Was eingerichtet wird. Alle Quellen sind freiwillig - eine genügt, die andere geht später.
- * IPTV und PLAYLIST schließen sich aus (beides ist "der Fernsehanbieter").
+ * IPTV und PLAYLIST sind beides Fernsehanbieter; davon dürfen es mehrere sein.
  */
 enum class SetupSource { IPTV, PLAYLIST, MEDIA_SERVER, SHARE }
 
@@ -35,6 +40,8 @@ class SetupViewModel(
     private val repository: XtreamRepository,
     private val embyRepository: EmbyRepository,
     private val credentialsStore: CredentialsStore,
+    /** Dessen Zugang ändern (er behält Favoriten und Verlauf); null = eine Quelle hinzufügen. */
+    val editing: TvProvider? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<SetupUiState>(SetupUiState.Idle)
@@ -76,10 +83,7 @@ class SetupViewModel(
         show(SetupUiState.Loading)
         viewModelScope.launch {
             when (val result = repository.login(credentials)) {
-                is XtreamLoginResult.Success -> {
-                    credentialsStore.saveXtreamCredentials(credentials)
-                    show(SetupUiState.Success(SetupSource.IPTV))
-                }
+                is XtreamLoginResult.Success -> show(save(credentials, SetupSource.IPTV))
                 is XtreamLoginResult.Failure -> {
                     show(SetupUiState.Error(result.message))
                 }
@@ -98,13 +102,10 @@ class SetupViewModel(
         viewModelScope.launch {
             // serverUrl = Listenadresse: daraus bildet der Geräteabgleich seinen Schlüssel.
             val credentials = XtreamCredentials(serverUrl = list, username = "", password = "", playlistUrl = list, epgUrl = guide)
-            repository.connectPlaylist(credentials).fold(
-                onSuccess = {
+            repository.checkPlaylist(credentials).fold(
+                onSuccess = { playlist ->
                     // Keine eigene Programmadresse angegeben: die aus dem Kopf der Liste übernehmen.
-                    val stored = if (guide == null) credentials.copy(epgUrl = repository.playlistEpgUrl) else credentials
-                    repository.bind(stored)
-                    credentialsStore.saveXtreamCredentials(stored)
-                    show(SetupUiState.Success(SetupSource.PLAYLIST))
+                    show(save(credentials.copy(epgUrl = guide ?: playlist.epgUrl), SetupSource.PLAYLIST, playlist))
                 },
                 onFailure = { e ->
                     show(SetupUiState.Error(e.message ?: "Die Liste ließ sich nicht laden."))
@@ -112,6 +113,25 @@ class SetupViewModel(
             )
         }
     }
+
+    /**
+     * Geprüften Zugang speichern und gleich benutzen. Ein schon eingerichtetes Konto wird nur
+     * aufgefrischt, ein neues kommt dazu; [editing] behält seinen Platz und damit Favoriten und Verlauf.
+     */
+    private suspend fun save(credentials: XtreamCredentials, source: SetupSource, playlist: M3uPlaylist? = null): SetupUiState =
+        withContext(NonCancellable) {
+            // Am Handy lässt sich beim Ändern auch die andere Art wählen - das ist dann ein neuer Anbieter.
+            val target = editing?.takeIf { it.credentials.isPlaylist == credentials.isPlaylist }?.slot
+            val elsewhere = credentialsStore.providers.first()
+                .any { it.slot != target && TvProvider.sameAccount(it.credentials, credentials) }
+            if (target != null && elsewhere) return@withContext SetupUiState.Error("Dieser Zugang ist schon eingerichtet.")
+            val slot = target ?: credentialsStore.slotFor(credentials)
+                ?: return@withContext SetupUiState.Error("Es sind schon ${ProviderIds.SLOTS.count()} Fernsehanbieter eingerichtet – mehr gehen nicht.")
+            playlist?.let { repository.adoptPlaylist(slot, it) }
+            credentialsStore.saveProvider(credentials, slot)
+            repository.bind(credentialsStore.providers.first())
+            SetupUiState.Success(source)
+        }
 
     fun submitShare(address: String, username: String, password: String) {
         if (ShareAddress.parse(address) == null) {

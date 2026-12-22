@@ -4,6 +4,8 @@ import tv.streamhub.core.network.EmbyApiService
 import tv.streamhub.core.network.EmbyAuthRequest
 import tv.streamhub.core.network.EmbyItemDto
 import tv.streamhub.core.network.EmbyPlaybackReport
+import tv.streamhub.core.player.IntroSpan
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -13,12 +15,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import retrofit2.HttpException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.sync.withLock
 
 sealed interface EmbyLoginResult {
     data object Success : EmbyLoginResult
-    data class Failure(val message: String) : EmbyLoginResult
+    /** [rejected]: der Server hat geantwortet und abgelehnt - sonst war er nur nicht erreichbar. */
+    data class Failure(val message: String, val rejected: Boolean = false) : EmbyLoginResult
 }
 
 data class EmbyLibrary(
@@ -146,7 +150,13 @@ class EmbyRepository(
                 this.userId = uid
                 EmbyLoginResult.Success
             } else {
-                EmbyLoginResult.Failure("Zugangsdaten wurden vom Medienserver abgelehnt.")
+                EmbyLoginResult.Failure("Zugangsdaten wurden vom Medienserver abgelehnt.", rejected = true)
+            }
+        } catch (e: HttpException) {
+            if (e.code() == 401) {
+                EmbyLoginResult.Failure("Zugangsdaten wurden vom Medienserver abgelehnt.", rejected = true)
+            } else {
+                EmbyLoginResult.Failure(e.message ?: "Der Medienserver antwortet mit ${e.code()}.")
             }
         } catch (e: Exception) {
             EmbyLoginResult.Failure(e.message ?: "Verbindung zum Medienserver fehlgeschlagen.")
@@ -259,6 +269,24 @@ class EmbyRepository(
      * braucht die Wiedergabe-Meldung ohnehin, sie wird also nicht doppelt geholt. null = unbekannt.
      */
     suspend fun videoFrameRate(itemId: String): Float? = resolveSession(itemId)?.frameRate
+
+    /** Wo der Vorspann dieser Folge liegt; null = der Server hat keinen erkannt (oder kann das nicht). */
+    suspend fun introOf(itemId: String): IntroSpan? {
+        val api = api ?: return null
+        val uid = userId ?: return null
+        val token = accessToken ?: return null
+        return try {
+            if (isJellyfin) {
+                IntroSpan.fromJellyfin(api.getMediaSegments(itemId, token).items)
+            } else {
+                IntroSpan.fromEmby(api.getItemDetail(userId = uid, itemId = itemId, token = token, fields = "Chapters").chapters.orEmpty())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     /** Meldungen sind Komfort, kein Muss: ein Fehler darf die Wiedergabe nie stören. */
     private suspend fun report(
