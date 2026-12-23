@@ -1,18 +1,25 @@
 package tv.streamhub.feature.vod
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import tv.streamhub.R
+import tv.streamhub.core.database.VodItemEntity
+import tv.streamhub.core.designsystem.ContextMenu
+import tv.streamhub.core.designsystem.MenuAction
 import tv.streamhub.core.designsystem.endsAtLabel
 import tv.streamhub.core.designsystem.formatPlaybackTime
 import tv.streamhub.core.designsystem.formatRating
 import tv.streamhub.core.designsystem.parseDurationMs
 import tv.streamhub.core.designsystem.rememberClock
+import tv.streamhub.core.repository.FilmVersions
 import tv.streamhub.core.repository.VodDetail
 import tv.streamhub.core.util.ExternalVideoLauncher
 import tv.streamhub.feature.common.DetailHero
@@ -20,18 +27,23 @@ import tv.streamhub.feature.common.HeroActionButton
 import tv.streamhub.feature.common.splitGenres
 
 /**
- * [resumePositionMs] kommt aus dem lokalen Verlauf (Xtream kennt keinen serverseitigen Stand):
- * > 0 heißt "angefangen, nicht zu Ende" - dann gibt es "Fortsetzen ab …" plus "Von vorn".
+ * Der Fortsetzen-Punkt kommt aus dem lokalen Verlauf (Xtream kennt keinen serverseitigen Stand):
+ * > 0 heißt "angefangen, nicht zu Ende" - dann gibt es "Fortsetzen ab …" plus "Von vorn". Führt der
+ * Anbieter den Film mehrfach, lässt sich die Fassung wählen.
  */
 @Composable
 fun VodDetailScreen(
     viewModel: VodDetailViewModel,
-    resumePositionMs: Long,
     /** Schon zu Ende gesehen (Verlauf) - "✓ Gesehen" bei den Angaben. */
     watched: Boolean,
-    onPlay: (resumePositionMs: Long) -> Unit,
+    onPlay: (version: VodItemEntity, resumePositionMs: Long) -> Unit,
 ) {
     val detail by viewModel.detail.collectAsState()
+    val resumePositionMs by viewModel.resumePositionMs.collectAsState()
+    val versions by viewModel.versions.collectAsState()
+    val selected by viewModel.selected.collectAsState()
+    var choosingVersion by remember { mutableStateOf(false) }
+    LaunchedEffect(viewModel) { viewModel.refreshResume() }
     val context = LocalContext.current
     // Minütlich neu, damit "Endet um" stimmt, auch wenn die Seite eine Weile offen ist.
     val clock by rememberClock()
@@ -40,7 +52,8 @@ fun VodDetailScreen(
     }
 
     DetailHero(
-        title = viewModel.item.name,
+        // Der Titel gilt für alle Fassungen, ein "4K" am Ende nicht.
+        title = if (versions.isEmpty()) viewModel.item.name else FilmVersions.title(viewModel.item.name),
         backdropUrl = detail?.backdropUrl,
         posterUrl = detail?.posterUrl ?: viewModel.item.streamIcon,
         metaItems = listOfNotNull("✓ Gesehen".takeIf { watched }, detail?.releaseDate?.take(4)) +
@@ -54,14 +67,22 @@ fun VodDetailScreen(
         HeroActionButton(
             text = if (resumePositionMs > 0) "Fortsetzen ab ${formatPlaybackTime(resumePositionMs)}" else "Abspielen",
             iconRes = R.drawable.ic_play,
-            onClick = { onPlay(resumePositionMs) },
+            onClick = { onPlay(selected, resumePositionMs) },
             modifier = Modifier.focusRequester(primaryFocus),
         )
         if (resumePositionMs > 0) {
             HeroActionButton(
                 text = "Von vorn",
                 iconRes = R.drawable.ic_fast_rewind,
-                onClick = { onPlay(0L) },
+                onClick = { onPlay(selected, 0L) },
+                primary = false,
+            )
+        }
+        if (versions.isNotEmpty()) {
+            HeroActionButton(
+                text = "Fassung ${versions.indexOfFirst { it.item.streamId == selected.streamId } + 1} von ${versions.size}",
+                iconRes = R.drawable.ic_hd,
+                onClick = { choosingVersion = true },
                 primary = false,
             )
         }
@@ -74,6 +95,20 @@ fun VodDetailScreen(
                 primary = false,
             )
         }
+    }
+
+    if (choosingVersion) {
+        ContextMenu(
+            title = "Fassung wählen",
+            subtitle = "Der Anbieter führt diesen Film ${versions.size}-mal.",
+            actions = versions.map { version ->
+                MenuAction(version.label, R.drawable.ic_check.takeIf { version.item.streamId == selected.streamId }) {
+                    viewModel.select(version.item)
+                }
+            },
+            onDismiss = { choosingVersion = false },
+            initialIndex = versions.indexOfFirst { it.item.streamId == selected.streamId },
+        )
     }
 }
 

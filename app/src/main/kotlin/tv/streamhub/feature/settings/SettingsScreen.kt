@@ -257,8 +257,13 @@ private fun Modifier.readOn(scroll: ScrollState): Modifier {
         } else if (focusManager.moveFocus(if (down) FocusDirection.Down else FocusDirection.Up)) {
             anchor = -1
         } else if (down) {
-            if (anchor < 0) anchor = scroll.value
-            scope.launch { scroll.animateScrollTo(minOf(scroll.maxValue, scroll.value + step)) }
+            // Bei gehaltener Taste rollt der letzte Knopf noch heran: erst wenn er steht, zählt die Stelle -
+            // sonst blätterte Hoch danach nur zurück, statt zum Knopf darüber zu gehen.
+            val settled = anchor >= 0 || !scroll.isScrollInProgress
+            if (settled && scroll.value < scroll.maxValue) {
+                if (anchor < 0) anchor = scroll.value
+                scope.launch { scroll.animateScrollTo(minOf(scroll.maxValue, scroll.value + step)) }
+            }
         } else {
             scope.launch { scroll.animateScrollTo(maxOf(0, scroll.value - step)) }
         }

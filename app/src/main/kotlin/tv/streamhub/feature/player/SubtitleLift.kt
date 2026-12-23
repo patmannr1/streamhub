@@ -54,7 +54,8 @@ internal class SubtitleLift {
         val view = playerView ?: return
         val subtitles = view.subtitleView ?: return
         val frame = subtitles.parent as? View ?: return
-        val target = if (atTop) 0f else -subtitleShift(barHeight, frame.height, spaceBelow = view.height - frame.bottom)
+        // Bei vergrößertem Bild hat der Untertitel einen Rand (siehe PictureFrame) - es zählt sein Platz, nicht der des Bildes.
+        val target = if (atTop) 0f else -subtitleShift(barHeight, subtitles.height, spaceBelow = view.height - frame.top - subtitles.bottom)
         subtitles.animate().cancel()
         if (animate) subtitles.animate().translationY(target).setDuration(SLIDE_MS).start() else subtitles.translationY = target
     }
@@ -62,7 +63,7 @@ internal class SubtitleLift {
 
 /**
  * Um wie viele Pixel die Untertitel nach oben müssen. [spaceBelow]: schwarzer Streifen unter dem Bild
- * (negativ, wenn das Bild über den Rand hinausragt).
+ * (negativ, wenn er über den Rand hinausragt).
  */
 internal fun subtitleShift(barHeight: Int, frameHeight: Int, spaceBelow: Int): Float {
     if (barHeight <= 0 || frameHeight <= 0) return 0f

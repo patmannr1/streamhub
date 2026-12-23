@@ -54,6 +54,7 @@ import tv.streamhub.core.designsystem.favoriteAction
 import tv.streamhub.core.designsystem.tvSafePadding
 import tv.streamhub.core.repository.EmbyItem
 import tv.streamhub.core.repository.MediaFavoritesRepository
+import tv.streamhub.core.repository.isFavorite
 import tv.streamhub.core.repository.NowPlayingInfo
 import tv.streamhub.core.provider.ProviderIds
 import tv.streamhub.core.util.SmartTubeLauncher
@@ -97,7 +98,7 @@ fun SearchScreen(
     fun mediaMenu(favorite: MediaFavoriteEntity, open: () -> Unit) {
         menu = favorite.title to listOf(
             MenuAction("Öffnen", R.drawable.ic_play, open),
-            favoriteAction(favorite.key in favoriteKeys) { onToggleMediaFavorite(favorite) },
+            favoriteAction(favoriteKeys.isFavorite(favorite)) { onToggleMediaFavorite(favorite) },
         )
     }
 

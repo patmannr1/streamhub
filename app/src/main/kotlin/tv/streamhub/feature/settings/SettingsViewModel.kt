@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import tv.streamhub.core.database.ListPrefEntity
 import tv.streamhub.core.player.AudioOutputMode
 import tv.streamhub.core.player.SubtitleLook
+import tv.streamhub.core.player.TrackLanguages
 import tv.streamhub.core.provider.ProviderManager
 import tv.streamhub.core.provider.TvProvider
 import tv.streamhub.core.remote.RemoteControl
@@ -97,6 +98,10 @@ class SettingsViewModel(
 
     fun setSubtitleLook(look: SubtitleLook) {
         viewModelScope.launch { appSettingsStore.setSubtitleLook(look) }
+    }
+
+    fun setTrackLanguages(languages: TrackLanguages) {
+        viewModelScope.launch { appSettingsStore.setTrackLanguages(languages) }
     }
 
     fun setFestiveDecor(enabled: Boolean) {

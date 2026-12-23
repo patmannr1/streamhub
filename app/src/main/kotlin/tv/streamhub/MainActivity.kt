@@ -63,6 +63,7 @@ import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.player.DispatcharrLive
 import tv.streamhub.core.player.DisplayModeSwitcher
 import tv.streamhub.core.player.FrameRateMemory
+import tv.streamhub.core.player.PictureFormatMemory
 import tv.streamhub.core.player.IntroSpan
 import tv.streamhub.core.player.SleepControl
 import tv.streamhub.core.player.SleepTimer
@@ -104,6 +105,7 @@ import tv.streamhub.core.repository.resumeIfUnfinished
 import tv.streamhub.core.repository.timeshiftStreamId
 import tv.streamhub.core.repository.timeshiftWindowStart
 import tv.streamhub.core.repository.vodFraction
+import tv.streamhub.core.repository.vodWatchKey
 import tv.streamhub.core.repository.watchTitleKey
 import tv.streamhub.core.security.ConfiguredSources
 import tv.streamhub.core.security.CredentialsStore
@@ -529,6 +531,7 @@ private fun AppRoot(
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val frameRates = remember { FrameRateMemory(context) }
+    val pictureFormats = remember { PictureFormatMemory(context) }
     val newEpisodeCounts by seriesUpdates.newCounts.collectAsState()
     val deviceApps by installedApps.apps.collectAsState()
     val firstNewEpisodes by seriesUpdates.firstNew.collectAsState()
@@ -1173,10 +1176,13 @@ private fun AppRoot(
                 )
             }
             best.vod != null -> {
-                val item = best.vod
+                // Angefangen? Dann in derselben Fassung weiter.
+                val versions = repository.filmVersions(best.vod).items
+                val started = watchHistoryRepository.startedVersion(versions.map { it.streamId })
+                val item = versions.firstOrNull { vodWatchKey(it.streamId) == started?.contentKey } ?: best.vod
                 val url = repository.buildVodStreamUrl(item.streamId, item.containerExtension)
                     ?: return RemoteResult(false, "StreamHub ist beim Anbieter nicht angemeldet.")
-                resumeMs = watchHistoryRepository.resumePosition("vod_${item.streamId}")
+                resumeMs = started?.positionMs ?: 0L
                 screen = Screen.Player(
                     streamUrl = url,
                     target = WatchTarget(
@@ -1703,6 +1709,7 @@ private fun AppRoot(
                     }
                 }
             }
+            var pictureFormat by remember(current.target.contentKey) { mutableStateOf(pictureFormats.get(current.target)) }
             val introProvider: (suspend () -> IntroSpan?)? = remember(current.target) {
                 current.target.embyItemId()?.takeIf { current.target.sourceType == "EMBY_VIDEO" }?.let { itemId ->
                     suspend {
@@ -1796,9 +1803,11 @@ private fun AppRoot(
                     repository.buildStreamUrl(channel.streamId)?.let { url ->
                         coroutineScope.launch {
                             repository.rememberVariant(channel)
+                            val target = liveWatchTarget(channel, url)
+                            pictureFormats.keepFor(target)
                             screen = current.copy(
                                 streamUrl = url,
-                                target = liveWatchTarget(channel, url),
+                                target = target,
                                 resumePositionMs = 0L,
                                 failedVariantIds = emptySet(),
                                 roughVariantIds = emptySet(),
@@ -1812,10 +1821,12 @@ private fun AppRoot(
                 // wieder laufen.
                 onFailover = { next, notice, rough ->
                     repository.buildStreamUrl(next.streamId)?.let { url ->
+                        val target = liveWatchTarget(next, url)
+                        pictureFormats.keepFor(target)
                         show(
                             current.copy(
                                 streamUrl = url,
-                                target = liveWatchTarget(next, url),
+                                target = target,
                                 resumePositionMs = 0L,
                                 failedVariantIds = if (rough) current.failedVariantIds else current.failedVariantIds + listOfNotNull(liveStreamId),
                                 roughVariantIds = if (rough) current.roughVariantIds + listOfNotNull(liveStreamId) else current.roughVariantIds,
@@ -1843,6 +1854,11 @@ private fun AppRoot(
                 sleep = SleepControl(sleepTimer, sleepSecondsLeft, onSet = { sleepTimer = it }, onItemEnded = ::stopForSleep),
                 introProvider = introProvider,
                 onSubtitleLook = { look -> coroutineScope.launch { appSettingsStore.setSubtitleLook(look) } },
+                pictureFormat = pictureFormat,
+                onPictureFormat = { format ->
+                    pictureFormat = format
+                    pictureFormats.put(current.target, format)
+                },
                 refusedHz = refusedHz.takeIf { appSettings.matchFrameRate },
                 onFrameRate = { fps ->
                     frameRates.put(current.target, fps)
@@ -2120,7 +2136,7 @@ private fun AppRoot(
                 onOpenEmbyItem = { item -> openEmbyItem(item, returnTo = Screen.Home) },
                 onForgetEntry = { entry ->
                     coroutineScope.launch {
-                        watchHistoryRepository.remove(entry.contentKey)
+                        watchHistoryRepository.forget(entry)
                         syncRepository.syncNow()
                     }
                 },
@@ -2269,27 +2285,20 @@ private fun AppRoot(
             // key = Stream-ID: gleiches Prinzip wie bei Guide/Serien-Detail.
             val viewModel: VodDetailViewModel = viewModel(
                 key = "vod_detail_${current.item.streamId}",
-                factory = viewModelFactory { VodDetailViewModel(repository, current.item) },
+                factory = viewModelFactory { VodDetailViewModel(repository, watchHistoryRepository, current.item) },
             )
-            // Lokaler Fortsetzen-Punkt; kurze Wartezeit, weil der Player seinen letzten Stand beim
-            // Verlassen asynchron schreibt und dieser Screen sofort danach wieder erscheint.
-            val resumePositionMs by produceState(initialValue = 0L, current.item.streamId) {
-                delay(300)
-                value = watchHistoryRepository.resumePosition("vod_${current.item.streamId}")
-            }
             VodDetailScreen(
                 viewModel = viewModel,
-                resumePositionMs = resumePositionMs,
                 watched = (watchProgress.vodFraction(current.item.streamId, current.item.name) ?: 0f) >= WATCHED_FRACTION,
-                onPlay = { resumeMs ->
-                    viewModel.buildStreamUrl()?.let { url ->
+                onPlay = { item, resumeMs ->
+                    viewModel.buildStreamUrl(item)?.let { url ->
                         screen = Screen.Player(
                             streamUrl = url,
                             target = WatchTarget(
-                                contentKey = "vod_${current.item.streamId}",
+                                contentKey = vodWatchKey(item.streamId),
                                 sourceType = "VOD",
-                                title = current.item.name,
-                                imageUrl = current.item.streamIcon,
+                                title = item.name,
+                                imageUrl = item.streamIcon ?: current.item.streamIcon,
                                 resumeStreamUrl = url,
                                 backdropUrl = viewModel.detail.value?.backdropUrl,
                             ),

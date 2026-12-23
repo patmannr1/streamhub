@@ -46,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -128,6 +129,7 @@ import tv.streamhub.core.livetv.ChannelGrouping
 import tv.streamhub.core.player.AudioOutput
 import tv.streamhub.core.player.AudioOutputMode
 import tv.streamhub.core.player.AudioTrackPolicy
+import tv.streamhub.core.player.PictureFormat
 import tv.streamhub.core.player.DispatcharrLive
 import tv.streamhub.core.player.IntroSpan
 import tv.streamhub.core.player.ByteCounter
@@ -135,6 +137,7 @@ import tv.streamhub.core.player.dispatcharrMediaSource
 import tv.streamhub.core.player.SleepControl
 import tv.streamhub.core.player.SleepTimer
 import tv.streamhub.core.player.SubtitleLook
+import tv.streamhub.core.player.SubtitleMode
 import tv.streamhub.core.player.applyLook
 import tv.streamhub.core.player.StreamHubRenderersFactory
 import tv.streamhub.core.player.LiveFeedStats
@@ -236,7 +239,7 @@ private fun PlaybackException.isAudioOutputError(): Boolean =
 /** Wo der Fokus gerade liegt: auf der Wurzel (LEFT/RIGHT spulen) oder in der Aktionsleiste. */
 private enum class PlayerZone { Seek, Actions }
 
-private enum class TrackMenu { Audio, Subtitles, Quality, Archive, Sleep }
+private enum class TrackMenu { Audio, Subtitles, Quality, Picture, Archive, Sleep }
 
 private class TrackEntry(val label: String, val selected: Boolean, val apply: () -> Unit)
 
@@ -359,6 +362,9 @@ fun PlayerScreen(
     introProvider: (suspend () -> IntroSpan?)? = null,
     /** Aussehen der Untertitel im Untertitel-Menü geändert - der Aufrufer speichert es als Einstellung. */
     onSubtitleLook: ((SubtitleLook) -> Unit)? = null,
+    /** Bildformat dieser Wiedergabe; gemerkt wird es beim Aufrufer (siehe PictureFormatMemory). */
+    pictureFormat: PictureFormat = PictureFormat.ORIGINAL,
+    onPictureFormat: ((PictureFormat) -> Unit)? = null,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -367,6 +373,9 @@ fun PlayerScreen(
     // Einstellung "Tonausgabe" gilt je Player: eine Änderung greift ab der nächsten Wiedergabe.
     val audioOutputMode = LocalAppSettings.current.audioOutput
     val subtitleLook = LocalAppSettings.current.subtitleLook
+    // Ebenso die Sprachen: wer im Player selbst wählt, soll nicht überstimmt werden.
+    val currentLanguages = LocalAppSettings.current.trackLanguages
+    val languages = remember { currentLanguages }
     val audioCapabilities = remember {
         AudioOutput.effectiveCapabilities(context, audioOutputMode, AudioOutput.currentCapabilities(context))
     }
@@ -392,7 +401,9 @@ fun PlayerScreen(
         MemoryGuard.makeRoom("Wiedergabe")
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
-                .setPreferredAudioLanguages(*AudioTrackPolicy.preferredLanguages.toTypedArray())
+                .setPreferredAudioLanguages(*languages.preferredAudio.toTypedArray())
+                .setPreferredTextLanguage(languages.subtitlesFor(audioLanguage = null))
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, languages.subtitleMode == SubtitleMode.NEVER)
                 .setTunnelingEnabled(true)
                 .build()
         }
@@ -531,6 +542,8 @@ fun PlayerScreen(
     var intro by remember { mutableStateOf<IntroSpan?>(null) }
     var introDismissed by remember { mutableStateOf(false) }
     var videoResolution by remember { mutableStateOf<String?>(null) }
+    // Seitenverhältnis, wie es aussehen soll (SD-Sender senden mit nicht quadratischen Pixeln); 0 = noch kein Bild.
+    var videoAspect by remember { mutableFloatStateOf(0f) }
     // Bildrate aus der eigenen Messung - bei Live-Sendern steht im Format keine.
     val videoInfo = videoResolution?.let { resolution ->
         val fps = measuredFps ?: exoPlayer.videoFormat?.frameRate?.takeIf { it > 0 }
@@ -584,6 +597,7 @@ fun PlayerScreen(
     var showStreamInfo by remember { mutableStateOf(StreamInfoState.visible) }
     var droppedFrames by remember { mutableIntStateOf(0) }
     val subtitleLift = remember { SubtitleLift() }
+    val pictureFrame = remember { PictureFrame() }
     var bottomBarHeight by remember { mutableIntStateOf(0) }
     // Puffern/Neuverbinden dieser Wiedergabe - Empfangsmessung (Protokoll, Statusseite, Stream-Info).
     // Häufen sich die Aussetzer direkt beim Anbieter, wechselt der Player die Variante (LaunchedEffect unten).
@@ -1049,6 +1063,7 @@ fun PlayerScreen(
             // Qualität wirklich ankommt (Anbieter-Namen wie "HD" sind nicht verlässlich).
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 videoResolution = videoSize.takeIf { it.height > 0 }?.let { "${it.width}×${it.height}" }
+                videoAspect = if (videoSize.height > 0) videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height else 0f
             }
 
             // Ein einzelner Fehler (kurzer Netzaussetzer, Anbieter trennt) wird neu verbunden. Folgt
@@ -1127,7 +1142,15 @@ fun PlayerScreen(
                 // Nie gegen eine manuelle Wahl; gleiche Parameter sind für ExoPlayer ein No-op,
                 // daher keine Endlosschleife über das erneute onTracksChanged.
                 if (!manualAudioChoice) {
-                    AudioTrackPolicy.pickBest(newTracks, audioCapabilities)?.let { applyAudioOverride(it) }
+                    AudioTrackPolicy.pickBest(newTracks, audioCapabilities, languages)?.let { applyAudioOverride(it) }
+                }
+                // Untertitel richten sich nach dem Ton. Eine Wahl im Menü (Spur oder "Aus") geht vor -
+                // ExoPlayer sieht die Sprache dann gar nicht mehr an.
+                if (languages.subtitleMode == SubtitleMode.FOREIGN) {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setPreferredTextLanguage(languages.subtitlesFor(AudioTrackPolicy.selectedLanguage(newTracks)))
+                        .build()
                 }
             }
         }
@@ -1544,11 +1567,14 @@ fun PlayerScreen(
                     isFocusable = false
                     isFocusableInTouchMode = false
                     subtitleLift.attach(this)
+                    pictureFrame.attach(this)
                 }
             },
             update = { view ->
                 view.subtitleView?.applyLook(subtitleLook)
                 subtitleLift.raiseAbove(if (overlayVisible && !mini) bottomBarHeight else 0)
+                // Mini-Player immer im Original: das größere Bild ragte sonst über seinen Rahmen hinaus.
+                pictureFrame.show(if (mini) PictureFormat.ORIGINAL else pictureFormat, videoAspect)
             },
         )
 
@@ -1704,6 +1730,14 @@ fun PlayerScreen(
                                         onClick = { show(); openMenu = TrackMenu.Quality },
                                     )
                                 }
+                                // Erst mit Bild - Musik braucht den Knopf nicht.
+                                if (onPictureFormat != null && videoAspect > 0f) {
+                                    PlayerActionButton(
+                                        iconRes = R.drawable.ic_aspect_ratio,
+                                        label = "Bildformat",
+                                        onClick = { show(); openMenu = TrackMenu.Picture },
+                                    )
+                                }
                                 val currentProgram = nowPlaying
                                 if (isLive && onTimeshift != null && currentProgram != null) {
                                     PlayerActionButton(
@@ -1845,6 +1879,14 @@ fun PlayerScreen(
                         )
                     }
 
+                    // Das Menü bleibt offen: so sieht man die Wirkung im Bild und kann vergleichen.
+                    TrackMenu.Picture -> PictureFormat.entries.map { format ->
+                        TrackEntry("${format.label}  ·  ${format.hint}", selected = format == pictureFormat) {
+                            show()
+                            onPictureFormat?.invoke(format)
+                        }
+                    }
+
                     TrackMenu.Sleep -> {
                         fun entry(label: String, selected: Boolean, notice: String, timer: () -> SleepTimer?) = TrackEntry(label, selected) {
                             sleep?.onSet?.invoke(timer())
@@ -1891,6 +1933,7 @@ fun PlayerScreen(
                         TrackMenu.Audio -> "TONSPUR"
                         TrackMenu.Subtitles -> "UNTERTITEL"
                         TrackMenu.Quality -> "QUALITÄT"
+                        TrackMenu.Picture -> "BILDFORMAT"
                         TrackMenu.Archive -> "ARCHIV"
                         TrackMenu.Sleep -> "ABSCHALTEN"
                     },

@@ -60,4 +60,20 @@ class XtreamInfoTest {
         assertTrue(series("""{"info":{"plot":"T"},"seasons":"","episodes":null}""").episodes.isEmpty())
         assertEquals("T", series("""{"info":{"plot":"T","backdrop_path":"x"}}""").info.xtreamInfo().plot)
     }
+
+    @Test
+    fun qualityComesFromTheFileDetails() {
+        assertEquals(
+            "4K · HDR · HEVC · Dolby Digital Plus 5.1 · 15,2\u00A0Mbit/s",
+            vod("""{"video":{"width":3840,"height":1608,"codec_name":"hevc","color_transfer":"smpte2084"},"audio":{"codec_name":"eac3","channels":6},"bitrate":15234}""").quality,
+        )
+        assertEquals("Full HD · AAC Stereo · 8\u00A0Mbit/s", vod("""{"video":{"width":"1920","height":"800","codec_name":"h264"},"audio":{"codec_name":"aac","channels":"2"},"bitrate":"8000"}""").quality)
+        assertEquals("HD", vod("""{"video":{"width":1280,"height":536},"audio":[],"bitrate":0}""").quality)
+        assertEquals("SD", vod("""{"video":{"width":720,"height":576}}""").quality)
+    }
+
+    @Test
+    fun missingFileDetailsAreNoQuality() {
+        for (info in listOf("{}", "[]", """{"video":[],"audio":[],"bitrate":0}""", """{"video":null}""", """{"video":"h264","bitrate":5000}""")) assertNull(info, vod(info).quality)
+    }
 }

@@ -22,9 +22,10 @@ fun vodWatchKey(streamId: Int) = "vod_$streamId"
 
 /**
  * Derselbe Film steht beim Anbieter oft in mehreren Kategorien unter verschiedenen Stream-IDs
- * ("Alle Filme (2026)" und "Neu"). Gesehen ist er trotzdem - deshalb zusätzlich nach Titel.
+ * ("Alle Filme (2026)" und "Neu"). Gesehen ist er trotzdem - deshalb zusätzlich nach Titel, und zwar
+ * ohne Qualitätsangabe ("… 4K"), siehe [FilmVersions].
  */
-fun vodTitleKey(title: String) = "vodtitle:" + title.trim().lowercase()
+fun vodTitleKey(title: String) = "vodtitle:" + FilmVersions.titleKey(title)
 
 /** Schlüssel nach Titel (Film) bzw. Serie/Staffel/Folge eines Verlaufseintrags - siehe [vodFraction], [episodeFraction]. */
 fun watchTitleKey(contentKey: String, title: String, subtitle: String?): String? = when {
@@ -34,8 +35,15 @@ fun watchTitleKey(contentKey: String, title: String, subtitle: String?): String?
     else -> null
 }
 
-/** Gesehener Anteil eines Films: nach Stream-ID, sonst nach Titel. */
-fun Map<String, Float>.vodFraction(streamId: Int, title: String): Float? = this[vodWatchKey(streamId)] ?: this[vodTitleKey(title)]
+/**
+ * Gesehener Anteil eines Films: der weiteste Stand unter allen Fassungen - wer in HD anfängt und in 4K
+ * zu Ende schaut, hat ihn gesehen. Ohne Jahr im Titel zählt zuerst der eigene Eintrag ("Halloween").
+ */
+fun Map<String, Float>.vodFraction(streamId: Int, title: String): Float? {
+    val own = this[vodWatchKey(streamId)]
+    val film = this[vodTitleKey(title)]
+    return if (own != null && film != null) (if (FilmVersions.hasYear(title)) maxOf(own, film) else own) else own ?: film
+}
 
 fun episodeWatchKey(episodeId: String) = "episode_$episodeId"
 

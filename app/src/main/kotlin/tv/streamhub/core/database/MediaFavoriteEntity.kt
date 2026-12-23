@@ -50,9 +50,6 @@ interface MediaFavoriteDao {
     @Query("SELECT * FROM media_favorites")
     suspend fun all(): List<MediaFavoriteEntity>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM media_favorites WHERE `key` = :key)")
-    suspend fun exists(key: String): Boolean
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(favorite: MediaFavoriteEntity)
 

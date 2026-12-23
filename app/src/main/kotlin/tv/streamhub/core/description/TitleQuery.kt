@@ -22,7 +22,7 @@ object TitleQueries {
     private val trailingYear = Regex("""^(.*\S)\s*[-–,]?\s+((?:19|20)\d{2})$""")
     private val brackets = Regex("""\s*[(\[][^)\]]*[)\]]\s*""")
     private val releaseTail = Regex(
-        """(?:\s+|\s*[-–|]\s*)(?:4K|8K|UHD|FHD|HD|SD|\d{3,4}p|HEVC|[Hhx]\.?26[45]|HDR(?:10)?\+?|DV|MULTI|DUAL|OmU|OV|3D|IMAX|REMUX|Blu-?[Rr]ay|WEB(?:-?DL|-?Rip)?)$""",
+        """(?:\s+|\s*[-–|]\s*)(?:4K|8K|(?:Ultra|Full)[ -]?HD|UHD|FHD|HD|SD|\d{3,4}p|HEVC|[Hhx]\.?26[45]|HDR(?:10)?\+?|DV|MULTI|DUAL|OmU|OV|3D|IMAX|REMUX|Blu-?[Rr]ay|WEB(?:-?DL|-?Rip)?)$""",
     )
     private val seasonTail = Regex("""\s*[-–:,]?\s+(?:Staffel|Season|S)\s*\d{1,2}.*$""", RegexOption.IGNORE_CASE)
     private val anyYear = Regex("""(?<!\d)(?:19|20)\d{2}(?!\d)""")

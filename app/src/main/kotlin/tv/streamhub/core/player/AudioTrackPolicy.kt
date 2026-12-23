@@ -14,7 +14,7 @@ import java.util.Locale
  * Spur VOR Kanalzahl und Bitrate und kennt keine Option, es zu ignorieren. Bei MKV/MP4 mit
  * "Deutsch AAC Stereo (Default)" + "Deutsch AC3 5.1" gewänne sonst immer die Stereo-Spur.
  *
- * Rangfolge: Sprachtreffer (Reihenfolge = Priorität) ≫ Kanalzahl ≫ Passthrough-fähiges Format,
+ * Rangfolge: Sprache (siehe [TrackLanguages]) ≫ Kanalzahl ≫ Passthrough-fähiges Format,
  * das der HDMI-Sink laut [AudioCapabilities] auch annimmt ≫ Bitrate ≫ Abtastrate. Die Fähigkeiten
  * kommen schon nach der Einstellung "Tonausgabe" zugeschnitten an ([AudioOutput.effectiveCapabilities]):
  * bei "Fernseher" nur PCM, dann zählt kein Format als durchreichbar.
@@ -23,12 +23,10 @@ import java.util.Locale
  */
 object AudioTrackPolicy {
 
-    val preferredLanguages = listOf("de", "en")
-
     fun pickBest(
         tracks: Tracks,
         capabilities: AudioCapabilities,
-        preferred: List<String> = preferredLanguages,
+        languages: TrackLanguages,
     ): TrackSelectionOverride? {
         var best: TrackSelectionOverride? = null
         var bestScore = Long.MIN_VALUE
@@ -36,7 +34,7 @@ object AudioTrackPolicy {
             if (group.type != C.TRACK_TYPE_AUDIO) continue
             for (index in 0 until group.length) {
                 if (!group.isTrackSupported(index)) continue
-                val score = score(group.getTrackFormat(index), capabilities, preferred)
+                val score = score(group.getTrackFormat(index), capabilities, languages)
                 if (score > bestScore) {
                     bestScore = score
                     best = TrackSelectionOverride(group.mediaTrackGroup, index)
@@ -46,11 +44,8 @@ object AudioTrackPolicy {
         return best
     }
 
-    private fun score(format: Format, capabilities: AudioCapabilities, preferred: List<String>): Long {
-        val language = normalizedLanguage(format)
-        val languageRank = preferred.indexOf(language)
-        var score = 0L
-        if (languageRank >= 0) score += (preferred.size - languageRank) * 1_000_000_000L
+    private fun score(format: Format, capabilities: AudioCapabilities, languages: TrackLanguages): Long {
+        var score = languages.audioRank(normalizedLanguage(format)) * 1_000_000_000L
         if (format.channelCount > 0) score += format.channelCount * 10_000_000L
         val encoding = MimeTypes.getEncoding(format.sampleMimeType.orEmpty(), format.codecs)
         if (encoding in PASSTHROUGH_ENCODINGS && capabilities.supportsEncoding(encoding)) score += 5_000_000L
@@ -74,6 +69,15 @@ object AudioTrackPolicy {
         format.label?.takeIf { it.isNotBlank() && !it.equals(parts[0], ignoreCase = true) }?.let { parts += it }
         if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0) parts += "erzwungen"
         return parts.joinToString(" · ")
+    }
+
+    /** Sprache der laufenden Tonspur; null = keine oder ohne Angabe. */
+    fun selectedLanguage(tracks: Tracks): String? {
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (index in 0 until group.length) if (group.isTrackSelected(index)) return normalizedLanguage(group.getTrackFormat(index))
+        }
+        return null
     }
 
     private fun normalizedLanguage(format: Format): String? =

@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +65,8 @@ fun ContextMenu(
     onDismiss: () -> Unit,
     subtitle: String? = null,
     subtitleLines: Int = 1,
+    /** Worauf der Fokus anfangs steht - bei einer Auswahl das, was gerade gilt. */
+    initialIndex: Int = 0,
 ) {
     var armed by remember { mutableStateOf(false) }
     val firstFocus = remember { FocusRequester() }
@@ -123,40 +128,48 @@ fun ContextMenu(
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                actions.forEachIndexed { index, action ->
-                    Surface(
-                        onClick = {
-                            onDismiss()
-                            action.onSelect()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
-                        shape = ClickableSurfaceDefaults.shape(shape = StreamHubShapes.field),
-                        colors = ClickableSurfaceDefaults.colors(
-                            containerColor = Color.Transparent,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            focusedContainerColor = MaterialTheme.colorScheme.primary,
-                            focusedContentColor = MaterialTheme.colorScheme.onPrimary,
-                            pressedContainerColor = MaterialTheme.colorScheme.primary,
-                            pressedContentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                // Lange Listen (Sprachen) scrollen; der Fokus zieht den jeweiligen Eintrag selbst ins Bild.
+                Column(modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    val focusIndex = initialIndex.takeIf { it in actions.indices } ?: 0
+                    // Trägt nur ein Teil der Einträge ein Symbol, bleibt der Platz bei den anderen frei.
+                    val anyIcon = actions.any { it.iconRes != null }
+                    actions.forEachIndexed { index, action ->
+                        Surface(
+                            onClick = {
+                                onDismiss()
+                                action.onSelect()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .then(if (index == focusIndex) Modifier.focusRequester(firstFocus) else Modifier),
+                            shape = ClickableSurfaceDefaults.shape(shape = StreamHubShapes.field),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = Color.Transparent,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                focusedContainerColor = MaterialTheme.colorScheme.primary,
+                                focusedContentColor = MaterialTheme.colorScheme.onPrimary,
+                                pressedContainerColor = MaterialTheme.colorScheme.primary,
+                                pressedContentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f),
                         ) {
-                            if (action.iconRes != null) {
-                                Icon(
-                                    painter = painterResource(action.iconRes),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(modifier = Modifier.width(14.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                if (action.iconRes != null) {
+                                    Icon(
+                                        painter = painterResource(action.iconRes),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                } else if (anyIcon) {
+                                    Spacer(modifier = Modifier.width(34.dp))
+                                }
+                                Text(text = action.label, style = MaterialTheme.typography.bodyLarge)
                             }
-                            Text(text = action.label, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }

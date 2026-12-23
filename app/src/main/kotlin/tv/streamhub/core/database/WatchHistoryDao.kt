@@ -56,6 +56,9 @@ interface WatchHistoryDao {
     @Query("SELECT * FROM watch_history WHERE contentKey = :contentKey LIMIT 1")
     suspend fun get(contentKey: String): WatchHistoryEntity?
 
+    @Query("SELECT * FROM watch_history WHERE contentKey IN (:contentKeys) ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun newestOf(contentKeys: List<String>): WatchHistoryEntity?
+
     @Query("DELETE FROM watch_history WHERE contentKey = :contentKey")
     suspend fun delete(contentKey: String)
 

@@ -102,6 +102,7 @@ import tv.streamhub.core.repository.isNextUp
 import tv.streamhub.core.repository.liveStreamId
 import tv.streamhub.core.repository.seriesWatchState
 import tv.streamhub.core.repository.startedFraction
+import tv.streamhub.core.repository.isFavorite
 import tv.streamhub.core.repository.vodFraction
 import tv.streamhub.core.repository.watchedBadge
 import tv.streamhub.core.settings.HomeRowKind
@@ -806,7 +807,7 @@ fun HomeScreen(
                 )
                 is HomeMenu.Media -> listOf(
                     MenuAction("Öffnen", R.drawable.ic_play) { request.open() },
-                    favoriteAction(request.favorite.key in mediaFavoriteKeys) {
+                    favoriteAction(mediaFavoriteKeys.isFavorite(request.favorite)) {
                         if (request.fromFavoritesRow) refocusRow = HomeRow.MediaFavorites
                         onToggleMediaFavorite(request.favorite)
                     },

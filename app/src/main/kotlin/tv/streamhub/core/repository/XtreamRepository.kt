@@ -77,6 +77,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.contentOrNull
 
@@ -149,6 +150,8 @@ data class VodDetail(
     val cast: String? = null,
     /** Gesetzt, wenn [plot] nicht vom Anbieter stammt. */
     val plotSource: PlotSource? = null,
+    /** Auflösung, Ton und Datenrate der Datei, wenn der Anbieter sie nennt - unterscheidet Fassungen desselben Films. */
+    val quality: String? = null,
 ) {
     companion object {
         /** Der Abruf ist gescheitert: Titel und Plakat aus dem Katalog bleiben, Angaben gibt es keine. */
@@ -820,13 +823,33 @@ class XtreamRepository(
 
     fun observeVodCategories(): Flow<List<VodCategoryEntity>> = vodDao.observeCategories().byProvider { it.categoryId }
 
-    fun observeVodItems(categoryId: String): Flow<List<VodItemEntity>> = vodDao.observeItems(categoryId)
+    /** Jeder Film einmal, auch wenn der Anbieter ihn mehrfach führt - gilt für alle Filmlisten hier (siehe [FilmVersions]). */
+    private fun Flow<List<VodItemEntity>>.collapsed(): Flow<List<VodItemEntity>> =
+        combine(vodDao.observeCategories().map(::categoryNames).distinctUntilChanged(), FilmVersions::collapse).flowOn(Dispatchers.Default)
 
-    fun observeRecentlyAddedVod(limit: Int = 20): Flow<List<VodItemEntity>> = vodDao.observeRecentlyAdded(limit)
+    private fun categoryNames(categories: List<VodCategoryEntity>): Map<String, String> =
+        categories.associate { it.categoryId to it.categoryName }
 
-    fun observeFavoriteVod(): Flow<List<VodItemEntity>> = vodDao.observeFavorites()
+    fun observeVodItems(categoryId: String): Flow<List<VodItemEntity>> = vodDao.observeItems(categoryId).collapsed()
 
-    suspend fun vodItem(streamId: Int): VodItemEntity? = vodDao.item(streamId)
+    // Mehr holen als gezeigt wird: neue Filme kommen oft gleich in mehreren Fassungen.
+    fun observeRecentlyAddedVod(limit: Int = 20): Flow<List<VodItemEntity>> =
+        vodDao.observeRecentlyAdded(limit * 4).collapsed().map { it.take(limit) }
+
+    fun observeFavoriteVod(): Flow<List<VodItemEntity>> = vodDao.observeFavorites().collapsed()
+
+    /** Alle Fassungen eines Films, die beste zuerst - höchstens [MAX_FILM_VERSIONS], [item] ist immer dabei. */
+    suspend fun filmVersions(item: VodItemEntity): FilmVersionList {
+        val candidates = ProviderIds.range(ProviderIds.slotOf(item.streamId)).let { vodDao.named(FilmVersions.searchPattern(item.name), it.first, it.last) }
+        val names = categoryNames(vodDao.observeCategories().first())
+        val versions = FilmVersions.of(item, candidates, names)
+        val shown = versions.take(MAX_FILM_VERSIONS)
+        val opened = versions.first { it.streamId == item.streamId }
+        return FilmVersionList(if (opened in shown) shown else shown.dropLast(1) + opened, names)
+    }
+
+    suspend fun vodItem(streamId: Int): VodItemEntity? =
+        vodDao.item(streamId)?.let { FilmVersions.marked(it, categoryNames(vodDao.observeCategories().first())) }
 
     fun observeFavoriteSeries(): Flow<List<SeriesEntity>> = seriesDao.observeFavorites()
 
@@ -982,6 +1005,7 @@ class XtreamRepository(
                 director = info.text("director"),
                 // Manche Panels füllen "cast", andere "actors" - beides heißt dasselbe.
                 cast = info.text("cast", "actors"),
+                quality = info.quality,
             )
         } catch (e: Exception) {
             null
@@ -1247,7 +1271,9 @@ class XtreamRepository(
     }
 
     suspend fun searchVod(query: String): List<VodItemEntity> =
-        catalogSearch("vod_items", query, CATALOG_SEARCH_LIMIT)?.let { vodDao.search(it) }.orEmpty()
+        catalogSearch("vod_items", query, CATALOG_SEARCH_LIMIT * 2)?.let { vodDao.search(it) }.orEmpty()
+            .let { FilmVersions.collapse(it, categoryNames(vodDao.observeCategories().first())) }
+            .take(CATALOG_SEARCH_LIMIT)
 
     suspend fun searchSeries(query: String): List<SeriesEntity> =
         catalogSearch("series", query, CATALOG_SEARCH_LIMIT)?.let { seriesDao.search(it) }.orEmpty()
@@ -1273,6 +1299,9 @@ class XtreamRepository(
         const val PROGRAM_SEARCH_SCAN = 300
 
         const val CATALOG_SEARCH_LIMIT = 25
+
+        /** Mehr passen nicht ins Menü auf der Filmseite. */
+        const val MAX_FILM_VERSIONS = 8
 
         /** Sender-Rohtreffer enthalten noch alle Qualitätsvarianten (HD, FHD …) - zusammengefasst wird danach. */
         const val CHANNEL_SEARCH_SCAN = 100

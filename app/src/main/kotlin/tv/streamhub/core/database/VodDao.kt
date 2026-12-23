@@ -33,6 +33,10 @@ interface VodDao {
     @Query("SELECT * FROM vod_items WHERE streamId = :streamId")
     suspend fun item(streamId: Int): VodItemEntity?
 
+    /** Filme eines Anbieters nach Name, siehe FilmVersions.searchPattern. */
+    @Query("SELECT * FROM vod_items WHERE streamId BETWEEN :from AND :to AND name LIKE :pattern ESCAPE '\\' LIMIT 200")
+    suspend fun named(pattern: String, from: Int, to: Int): List<VodItemEntity>
+
     @Query("SELECT * FROM vod_items WHERE addedAt IS NOT NULL ORDER BY addedAt DESC LIMIT :limit")
     fun observeRecentlyAdded(limit: Int = 20): Flow<List<VodItemEntity>>
 

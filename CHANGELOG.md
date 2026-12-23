@@ -5,6 +5,14 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.27
+
+- Filme, die der Anbieter mehrfach führt, stehen nur noch einmal in Filmliste, Suche, "Neue Filme" und Favoriten. Auf der Filmseite wählt der Knopf "Fassung" zwischen ihnen, mit Auflösung, Ton und Datenrate, wenn der Anbieter sie nennt. Ab Werk läuft die normale Fassung, 4K und abgefilmte Kinofassungen nur auf Wunsch. 3D bleibt ein eigener Eintrag und trägt jetzt immer "3D" im Titel
+- "Gesehen", Favorit und die Stelle zum Fortsetzen gelten für alle Fassungen eines Films. Wer mittendrin wechselt, macht dort weiter, wo er war
+- Bildformat im Player: "Original", "Zoom" und "Strecken" gegen schwarze Balken, auch wenn die Balken schon im gesendeten Bild stecken. Filme und Serien behalten die Wahl, bei Sendern gilt sie bis zum Umschalten
+- Sprache für Ton und Untertitel (Einstellungen → Bild, Ton, Untertitel): bevorzugte Tonspur oder Originalton, und Untertitel auf Wunsch immer, nie oder nur bei fremdsprachigem Ton. Ab Werk bleibt es bei Deutsch vor Englisch
+- Einstellungen: Nach langem Drücken auf Runter reagiert Hoch wieder sofort
+
 ## 0.9.26
 
 - Einstellungen aufgeräumt: Statt einer langen Seite gibt es links sieben Bereiche (Allgemein, Startseite, Live TV, Bild/Ton/Untertitel, Anbieter und Quellen, Geräte und Sicherung, Hilfe und Info), rechts steht, was darin steckt. Hoch und Runter wechselt den Bereich, Rechts oder OK führt hinein, Zurück wieder zur Liste. Weggefallen ist nichts

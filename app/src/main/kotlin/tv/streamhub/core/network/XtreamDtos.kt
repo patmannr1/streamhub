@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.contentOrNull
+import java.util.Locale
 
 /**
  * DTOs für player_api.php. Panel-Implementierungen weichen teils leicht vom Standard ab
@@ -150,7 +151,58 @@ class XtreamInfo internal constructor(private val fields: JsonObject) {
     /** Die Beschreibung - Klartext, anders als beim EPG nicht base64. */
     val plot: String? get() = PLOT_FIELDS.firstNotNullOfOrNull { usablePlot(fields[it].textOrNull()) }
 
+    /**
+     * "4K · HEVC · Dolby Digital 5.1 · 12 Mbit/s" aus den Dateiangaben (video, audio, bitrate), die der
+     * Server beim Einstellen des Films ermittelt hat. Viele Panels lassen sie leer - dann null.
+     */
+    val quality: String?
+        get() {
+            val video = fields["video"] as? JsonObject
+            val audio = fields["audio"] as? JsonObject
+            fun JsonObject?.number(name: String): Int = (this?.get(name) as? JsonPrimitive).toIntOrZero()
+            fun JsonObject?.word(name: String): String = this?.get(name).textOrNull()?.lowercase().orEmpty()
+            val width = video.number("width")
+            val height = video.number("height")
+            // Beides prüfen: Breitbildfilme sind ohne Balken nur 1920×800, alte Serien nur 1440×1080.
+            val resolution = when {
+                width >= 3200 || height >= 1800 -> "4K"
+                width >= 1800 || height >= 1000 -> "Full HD"
+                width >= 1200 || height >= 700 -> "HD"
+                width > 0 -> "SD"
+                else -> return null
+            }
+            val sound = when (audio.word("codec_name")) {
+                "ac3" -> "Dolby Digital"
+                "eac3" -> "Dolby Digital Plus"
+                "truehd" -> "Dolby TrueHD"
+                "dts" -> "DTS"
+                "aac" -> "AAC"
+                else -> null
+            }
+            val channels = when (audio.number("channels")) {
+                1 -> "Mono"
+                2 -> "Stereo"
+                6 -> "5.1"
+                8 -> "7.1"
+                else -> null
+            }
+            val kbits = fields["bitrate"].textOrNull()?.toDoubleOrNull()?.toInt() ?: 0
+            return listOfNotNull(
+                resolution,
+                "HDR".takeIf { video.word("color_transfer") in HDR_TRANSFERS },
+                when (video.word("codec_name")) {
+                    "hevc" -> "HEVC"
+                    "av1" -> "AV1"
+                    else -> null
+                },
+                listOfNotNull(sound, channels).joinToString(" ").ifEmpty { null },
+                // Unter 100 kbit/s ist es kein Film, sondern Unsinn (oder eine andere Einheit).
+                if (kbits in 100..200_000) "${"%.1f".format(Locale.GERMANY, kbits / 1000f).removeSuffix(",0")}\u00A0Mbit/s" else null,
+            ).joinToString(" · ")
+        }
+
     private companion object {
+        val HDR_TRANSFERS = setOf("smpte2084", "arib-std-b67")
         val PLOT_FIELDS = listOf("plot", "description", "overview")
     }
 }

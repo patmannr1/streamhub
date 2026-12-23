@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import tv.streamhub.R
-import tv.streamhub.core.database.MediaFavoriteEntity
 import tv.streamhub.core.database.VodItemEntity
 import tv.streamhub.core.designsystem.ContextMenu
 import tv.streamhub.core.designsystem.MediaTile
@@ -50,7 +49,9 @@ import tv.streamhub.core.designsystem.TvSafeArea
 import tv.streamhub.core.designsystem.favoriteAction
 import tv.streamhub.core.designsystem.formatRating
 import tv.streamhub.core.designsystem.watchedActions
+import tv.streamhub.core.repository.MediaFavoritesRepository
 import tv.streamhub.core.repository.WATCHED_FRACTION
+import tv.streamhub.core.repository.isFavorite
 import tv.streamhub.core.repository.startedFraction
 import tv.streamhub.core.repository.vodFraction
 import tv.streamhub.core.repository.watchedBadge
@@ -268,7 +269,7 @@ fun VodScreen(
             title = item.name,
             actions = listOf(
                 MenuAction("Öffnen", R.drawable.ic_play) { onItemSelected(item) },
-                favoriteAction(MediaFavoriteEntity.vodKey(item.streamId) in favoriteKeys) { viewModel.toggleFavorite(item) },
+                favoriteAction(favoriteKeys.isFavorite(MediaFavoritesRepository.forVod(item))) { viewModel.toggleFavorite(item) },
             ) + watchedActions((watchProgress.vodFraction(item.streamId, item.name) ?: 0f) >= WATCHED_FRACTION) {
                 onSetWatched(item, it)
             },

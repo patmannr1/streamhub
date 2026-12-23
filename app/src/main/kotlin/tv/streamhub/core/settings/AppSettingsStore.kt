@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import tv.streamhub.core.apps.StreamingAppChoice
 import tv.streamhub.core.player.AudioOutputMode
 import tv.streamhub.core.player.SubtitleLook
+import tv.streamhub.core.player.TrackLanguages
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -73,6 +74,8 @@ data class AppSettings(
     val streamingApps: StreamingAppChoice = StreamingAppChoice(),
     /** Größe, Farbe und Hintergrund der Untertitel. */
     val subtitleLook: SubtitleLook = SubtitleLook(),
+    /** Sprache von Ton und Untertiteln. */
+    val trackLanguages: TrackLanguages = TrackLanguages(),
 )
 
 class AppSettingsStore(private val context: Context) {
@@ -101,6 +104,9 @@ class AppSettingsStore(private val context: Context) {
     private val subtitleSizeKey = stringPreferencesKey("subtitle_size")
     private val subtitleColorKey = stringPreferencesKey("subtitle_color")
     private val subtitleBackgroundKey = stringPreferencesKey("subtitle_background")
+    private val audioLanguageKey = stringPreferencesKey("audio_language")
+    private val subtitleModeKey = stringPreferencesKey("subtitle_mode")
+    private val subtitleLanguageKey = stringPreferencesKey("subtitle_language")
 
     val settings: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
         AppSettings(
@@ -125,6 +131,7 @@ class AppSettingsStore(private val context: Context) {
             tvHomeRow = prefs[tvHomeRowKey] ?: true,
             streamingApps = StreamingAppChoice.parse(prefs[streamingAppsKey], prefs[streamingAppOrderKey]),
             subtitleLook = SubtitleLook.of(prefs[subtitleSizeKey], prefs[subtitleColorKey], prefs[subtitleBackgroundKey]),
+            trackLanguages = TrackLanguages.parse(prefs[audioLanguageKey], prefs[subtitleModeKey], prefs[subtitleLanguageKey]),
         )
     }
 
@@ -138,7 +145,7 @@ class AppSettingsStore(private val context: Context) {
     )
     private val portableTexts = listOf(
         vodSortKey, seriesSortKey, homeLayoutKey, streamingAppsKey, streamingAppOrderKey,
-        subtitleSizeKey, subtitleColorKey, subtitleBackgroundKey,
+        subtitleSizeKey, subtitleColorKey, subtitleBackgroundKey, audioLanguageKey, subtitleModeKey, subtitleLanguageKey,
     )
 
     /** Nur ausdrücklich Eingestelltes - was auf Werkseinstellung steht, fehlt. */
@@ -238,6 +245,14 @@ class AppSettingsStore(private val context: Context) {
             it[subtitleSizeKey] = look.size.name
             it[subtitleColorKey] = look.color.name
             it[subtitleBackgroundKey] = look.background.name
+        }
+    }
+
+    suspend fun setTrackLanguages(languages: TrackLanguages) {
+        context.appSettingsDataStore.edit {
+            it[audioLanguageKey] = languages.audio
+            it[subtitleModeKey] = languages.subtitleMode.name
+            it[subtitleLanguageKey] = languages.subtitles
         }
     }
 

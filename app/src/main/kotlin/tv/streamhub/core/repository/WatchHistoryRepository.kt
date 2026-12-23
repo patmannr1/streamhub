@@ -5,6 +5,7 @@ import tv.streamhub.core.database.SyncTombstoneEntity
 import tv.streamhub.core.database.WatchHistoryDao
 import tv.streamhub.core.database.WatchHistoryEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 
 /** Ziel-Beschreibung für einen Wiedergabeverlauf-Eintrag - vom Aufrufer (MainActivity) pro Play-Aktion gebaut. */
@@ -50,6 +51,26 @@ const val NEXT_UP_DURATION_MS = 2L
 /** Vorgemerkte nächste Folge - "Nächste Folge" statt Fortschritt auf Kachel und Hero. */
 fun WatchHistoryEntity.isNextUp(): Boolean = durationMs == NEXT_UP_DURATION_MS && positionMs == 0L
 
+/** Angefangen und nicht praktisch zu Ende - gleiche 95-%-Grenze wie "Weiterschauen". */
+fun WatchHistoryEntity.isUnfinished(): Boolean = durationMs > 0 && positionMs > 0 && positionMs < durationMs * 0.95
+
+/** Bei Filmen der Titel ohne Qualitätsangabe - null bei allem anderen und ohne Jahr im Titel. */
+private fun WatchHistoryEntity.filmTitleKey(): String? = filmTitleKey(sourceType, title)
+
+private fun filmTitleKey(sourceType: String, title: String): String? =
+    if (sourceType == "VOD" && FilmVersions.hasYear(title)) vodTitleKey(title) else null
+
+/** [started] ist nach Zeit sortiert, die neueste zuerst. */
+internal fun currentVersions(started: List<WatchHistoryEntity>, finished: List<WatchHistoryEntity>): List<WatchHistoryEntity> {
+    val finishedAt = HashMap<String, Long>()
+    for (entry in finished) entry.filmTitleKey()?.let { finishedAt[it] = maxOf(finishedAt[it] ?: 0L, entry.updatedAt) }
+    val seen = HashSet<String>()
+    return started.filter { entry ->
+        val film = entry.filmTitleKey() ?: return@filter true
+        seen.add(film) && (finishedAt[film] ?: 0L) <= entry.updatedAt
+    }
+}
+
 class WatchHistoryRepository(
     private val dao: WatchHistoryDao,
     private val syncDao: SyncDao,
@@ -66,11 +87,21 @@ class WatchHistoryRepository(
         )
     }
 
-    fun observeContinueWatching(): Flow<List<WatchHistoryEntity>> = dao.observeContinueWatching()
+    /** Wie [remove], bei einem Film samt seiner anderen angefangenen Fassungen - sonst rückte die nächste nach. */
+    suspend fun forget(entry: WatchHistoryEntity) {
+        val film = entry.filmTitleKey()
+        if (film != null) dao.all().filter { it.contentKey != entry.contentKey && it.isUnfinished() && it.filmTitleKey() == film }.forEach { remove(it.contentKey) }
+        remove(entry.contentKey)
+    }
+
+    /** Ein Film steht nur einmal da, mit der zuletzt gesehenen Fassung - und gar nicht, wenn er in einer anderen zu Ende ist. */
+    fun observeContinueWatching(): Flow<List<WatchHistoryEntity>> =
+        combine(dao.observeContinueWatching(), dao.observeRecentlyFinished(), ::currentVersions)
 
     fun observeRecent(): Flow<List<WatchHistoryEntity>> = dao.observeRecent()
 
-    fun observeRecentlyFinished(): Flow<List<WatchHistoryEntity>> = dao.observeRecentlyFinished()
+    fun observeRecentlyFinished(): Flow<List<WatchHistoryEntity>> =
+        dao.observeRecentlyFinished().map { list -> list.distinctBy { it.filmTitleKey() ?: it.contentKey } }
 
     fun observeRecentChannels(limit: Int = 8): Flow<List<WatchHistoryEntity>> = dao.observeRecentChannels(limit)
 
@@ -100,10 +131,16 @@ class WatchHistoryRepository(
      * angefangen oder praktisch zu Ende gesehen - gleiche 95-%-Grenze wie "Weiterschauen".
      */
     suspend fun resumePosition(contentKey: String): Long {
-        val entry = dao.get(contentKey) ?: return 0L
-        val unfinished = entry.durationMs > 0 && entry.positionMs > 0 && entry.positionMs < entry.durationMs * 0.95
-        return if (unfinished) entry.positionMs else 0L
+        return dao.get(contentKey)?.takeIf { it.isUnfinished() }?.positionMs ?: 0L
     }
+
+    /**
+     * Die zuletzt gesehene unter mehreren Fassungen eines Films - null, wenn keine angefangen oder die
+     * zuletzt gesehene zu Ende ist. Ihr Stand gilt für den Film: wer mittendrin die Fassung wechselt,
+     * macht dort weiter, wo er war.
+     */
+    suspend fun startedVersion(streamIds: List<Int>): WatchHistoryEntity? =
+        dao.newestOf(streamIds.map(::vodWatchKey))?.takeIf { it.isUnfinished() }
 
     /**
      * Von Hand als gesehen bzw. ungesehen markieren (Menü auf langes OK).
@@ -118,6 +155,12 @@ class WatchHistoryRepository(
         if (targets.isEmpty()) return
         val now = System.currentTimeMillis()
         if (watched) {
+            // Angefangene andere Fassungen des Films mitziehen, sonst blieben sie in "Weiterschauen".
+            val films = targets.mapNotNullTo(HashSet()) { filmTitleKey(it.sourceType, it.title) }
+            if (films.isNotEmpty()) {
+                dao.all().filter { it.isUnfinished() && it.filmTitleKey() in films }
+                    .forEach { dao.upsert(it.copy(positionMs = it.durationMs, updatedAt = now)) }
+            }
             for (target in targets) {
                 val existing = dao.get(target.contentKey)
                 dao.upsert(
