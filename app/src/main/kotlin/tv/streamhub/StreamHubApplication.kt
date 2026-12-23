@@ -1,18 +1,22 @@
 package tv.streamhub
 
+import android.app.ActivityManager
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
 import okhttp3.OkHttpClient
 import tv.streamhub.core.apps.InstalledApps
+import tv.streamhub.core.autostart.Autostart
 import tv.streamhub.core.backup.BackupManager
 import tv.streamhub.core.sport.SportRepository
 import coil.disk.DiskCache
+import coil.imageLoader
 import coil.memory.MemoryCache
 import tv.streamhub.core.database.ReminderDao
 import tv.streamhub.core.description.ExternalPlots
 import tv.streamhub.core.diagnostics.EventLog
+import tv.streamhub.core.diagnostics.MemoryGuard
 import tv.streamhub.core.epg.EpgImportWorker
 import tv.streamhub.core.epg.EpgImporter
 import tv.streamhub.core.player.DispatcharrLive
@@ -24,8 +28,11 @@ import tv.streamhub.core.tvhome.WatchNextRow
 import tv.streamhub.core.update.AppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -43,6 +50,7 @@ import tv.streamhub.core.sync.SyncRepository
 import tv.streamhub.core.sync.SyncSettingsStore
 
 private const val TV_HOME_DELAY_MS = 1_000L
+private const val AUTOSTART_SWITCH_MS = 1_500L
 
 class StreamHubApplication : Application(), ImageLoaderFactory {
 
@@ -54,7 +62,7 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
      * statt hartem Aufploppen.
      */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.20).build() }
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(imageMemoryShare()).build() }
         .diskCache { DiskCache.Builder().directory(cacheDir.resolve("bilder")).maxSizeBytes(IMAGE_DISK_CACHE_BYTES).build() }
         .respectCacheHeaders(false)
         // Vereinswappen kommen von OpenLigaDB oft als SVG (Wikimedia).
@@ -76,6 +84,19 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
         .crossfade(150)
         .build()
 
+    /** Weniger, wo die Bilder auf den knappen Speicher der App zählen - nachgeladen wird dann von der Platte. */
+    private fun imageMemoryShare(): Double {
+        val isLowRam = (getSystemService(ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice
+        return if (MemoryGuard.imagesOnHeap || isLowRam) 0.12 else 0.20
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (isWatcher) return
+        // Die Bilder gibt Coil dann schon von selbst frei. TRIM_MEMORY_UI_HIDDEN ist nur "nicht mehr zu sehen".
+        @Suppress("DEPRECATION")
+        if (level in TRIM_MEMORY_RUNNING_LOW until TRIM_MEMORY_UI_HIDDEN) MemoryGuard.onSystemLow(level)
+    }
 
     lateinit var credentialsStore: CredentialsStore
         private set
@@ -153,8 +174,13 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
         }
     }
 
+    /** Der Prozess des Autostart-Wächters: braucht nichts von allem hier. */
+    private val isWatcher by lazy { Autostart.isWatcherProcess(this) }
+
     override fun onCreate() {
         super.onCreate()
+        if (isWatcher) return
+        MemoryGuard.init(dropImages = { imageLoader.memoryCache?.clear() })
         val database = AppDatabase.build(this)
         credentialsStore = CredentialsStore(this)
         appSettingsStore = AppSettingsStore(this)
@@ -165,6 +191,12 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
             enabled = { appSettingsStore.settings.first().externalPlots },
         )
         applicationScope.launch { externalPlots.deleteExpired() }
+        // Abwarten, bis der Schalter ruht: Android beendet einen Dienst mit Fehler, der abgeschaltet wird, während er noch startet.
+        @OptIn(FlowPreview::class)
+        applicationScope.launch {
+            appSettingsStore.settings.map { it.autostart }.distinctUntilChanged().debounce(AUTOSTART_SWITCH_MS)
+                .collect { Autostart.apply(this@StreamHubApplication, it) }
+        }
         xtreamRepository = XtreamRepository(
             liveTvDao = database.liveTvDao(),
             epgDao = database.epgDao(),
@@ -174,6 +206,7 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
             seriesDao = database.seriesDao(),
             apiFactory = { baseUrl -> NetworkModule.createXtreamApi(baseUrl) },
             externalPlots = externalPlots,
+            hideSeparators = appSettingsStore.settings.map { it.hideSeparators }.distinctUntilChanged(),
         )
         seriesUpdates = SeriesUpdates(this, xtreamRepository)
         installedApps = InstalledApps(this, applicationScope)
@@ -242,6 +275,7 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
             epgImporter = epgImporter,
             versionName = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty(),
             scope = applicationScope,
+            cacheDir = cacheDir,
         )
     }
 }

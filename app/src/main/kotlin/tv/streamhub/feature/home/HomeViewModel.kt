@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import tv.streamhub.core.database.LiveChannelEntity
 import tv.streamhub.core.database.MediaFavoriteEntity
+import tv.streamhub.core.livetv.ChannelGroup
 import tv.streamhub.core.livetv.ChannelGrouping
 import tv.streamhub.core.database.SeriesEntity
 import tv.streamhub.core.database.VodItemEntity
@@ -86,11 +87,24 @@ class HomeViewModel(
             .map { it.toSet() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
+    private val favoriteGroups: StateFlow<List<ChannelGroup>> =
+        xtreamRepository.observeFavoriteGroups()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     /** Je Favorit die beste (bzw. im Player gewählte) Variante, benannt ohne Qualitätszusatz. */
     val favoriteChannels: StateFlow<List<LiveChannelEntity>> =
-        xtreamRepository.observeFavoriteGroups()
+        favoriteGroups
             .map { groups -> groups.map { it.best.copy(name = it.displayName) } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * Beschriftung der gleichnamigen Favoriten verschiedener Anbieter. Nicht im Namen selbst: der wandert
+     * beim Abspielen in den Verlauf.
+     */
+    val twinLabels: StateFlow<Map<Int, String>> =
+        favoriteGroups
+            .map { groups -> groups.filter { it.provider != null }.associate { it.best.streamId to it.label } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _channelNowPlaying = MutableStateFlow<Map<Int, NowPlayingInfo>>(emptyMap())
     val channelNowPlaying: StateFlow<Map<Int, NowPlayingInfo>> = _channelNowPlaying

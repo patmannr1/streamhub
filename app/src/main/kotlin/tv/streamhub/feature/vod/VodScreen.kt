@@ -1,6 +1,7 @@
 package tv.streamhub.feature.vod
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +31,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -80,6 +83,7 @@ fun VodScreen(
     val isSyncing by viewModel.isSyncing.collectAsState()
     val syncError by viewModel.syncError.collectAsState()
     val sidebarFocusRequester = remember { FocusRequester() }
+    var inSidebar by remember { mutableStateOf(false) }
     val favoriteKeys by viewModel.favoriteKeys.collectAsState()
     // Langes OK auf einer Kachel: kleines Menü mit "Öffnen" und Favorit an/aus.
     var menuItem by remember { mutableStateOf<VodItemEntity?>(null) }
@@ -158,7 +162,10 @@ fun VodScreen(
             onSearch = onSearch,
         )
 
-        Row(modifier = Modifier.fillMaxSize()) {
+        // Eigene Fokusgruppe und die Leiste über den Titeln übersprungen, solange man in den Kategorien steht:
+        // Rechts von den obersten führt sonst zu den Reitern der Kopfzeile oder zu "Nur ungesehene" - beides
+        // liegt näher als die erste Kachel unter der Beschreibung.
+        Row(modifier = Modifier.fillMaxSize().focusGroup()) {
             // contentPadding statt äußerem padding: fokussierte Zeilen skalieren leicht und würden
             // am Rand der LazyColumn sonst abgeschnitten.
             LazyColumn(
@@ -166,6 +173,7 @@ fun VodScreen(
                     .width(260.dp)
                     .fillMaxHeight()
                     .background(MaterialTheme.colorScheme.surface)
+                    .onFocusChanged { inSidebar = it.hasFocus }
                     .focusRequester(sidebarFocusRequester),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = TvSafeArea.vertical),
             ) {
@@ -196,7 +204,9 @@ fun VodScreen(
                         onSortSelected = viewModel::setSort,
                         unwatchedOnly = unwatchedOnly,
                         onUnwatchedOnlyChange = viewModel::setUnwatchedOnly,
-                        modifier = Modifier.padding(start = 20.dp, end = TvSafeArea.horizontal, top = 10.dp),
+                        modifier = Modifier
+                            .focusProperties { canFocus = !inSidebar || items.isEmpty() }
+                            .padding(start = 20.dp, end = TvSafeArea.horizontal, top = 10.dp),
                     )
                 }
                 if (items.isNotEmpty()) {

@@ -4,6 +4,10 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.Display
 import android.view.Window
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import tv.streamhub.core.diagnostics.EventLog
 import kotlin.math.abs
 
@@ -38,6 +42,14 @@ class DisplayModeSwitcher(private val window: Window) {
         EventLog.log("bildrate", text)
     }
 
+    private val _refusedRate = MutableStateFlow<Float?>(null)
+
+    /** Die Rate, die das Gerät zuletzt trotz Anforderung nicht eingestellt hat - für die Stream-Info. */
+    val refusedRate: StateFlow<Float?> = _refusedRate.asStateFlow()
+
+    /** Abgelehnte Rate → wann. Bis [REFUSAL_MS] vorbei ist, wird sie nicht noch einmal angefordert. */
+    private val refusals = HashMap<Float, Long>()
+
     /** Modus vor der ersten Umschaltung (das Menü, meist 59,94 Hz) - dorthin geht es beim Verlassen zurück. */
     private var originalModeId = 0
 
@@ -51,6 +63,14 @@ class DisplayModeSwitcher(private val window: Window) {
         // Display nachfragen. Der Display-Dienst ist auf dem Fire TV während der HDMI-Umstellung
         // gesperrt - jede Abfrage hielt die App dort ~6,6 s an (gemessen: 395 übersprungene Bilder).
         if (requestedModeId != 0 && target == requestedRate) return false
+        val refusedAt = refusals[target]
+        if (refusedAt != null && SystemClock.elapsedRealtime() - refusedAt < REFUSAL_MS) {
+            // Womöglich steht noch die Rate der vorigen Sendung - dann lieber die des Menüs.
+            reset()
+            _refusedRate.value = target
+            return false
+        }
+        _refusedRate.value = null
         val display = window.decorView.display ?: return false
         val current = display.mode
         val mode = display.supportedModes
@@ -73,6 +93,35 @@ class DisplayModeSwitcher(private val window: Window) {
         if (switching) lastRequestAt = SystemClock.elapsedRealtime()
         window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
         return switching
+    }
+
+    /**
+     * Nach einer Umschaltung ([matchFrameRate] = true): Hat das Gerät sie auch ausgeführt? Manche bieten
+     * eine Rate an und lehnen sie dann ab. Eine stehen gebliebene Anforderung versucht das System bei
+     * jedem einzelnen Bild von Neuem - deshalb wird sie dann zurückgenommen.
+     *
+     * Nachgesehen wird erst nach [SETTLE_MS] (vorher hinge die Abfrage auf dem Fire TV) und, falls HDMI
+     * nur langsam ist, noch ein zweites Mal.
+     */
+    suspend fun verifySwitch() {
+        val wanted = requestedModeId
+        val rate = requestedRate
+        val requestedAt = lastRequestAt
+        if (wanted == 0) return
+        for (wait in longArrayOf(SETTLE_MS, SECOND_LOOK_MS)) {
+            delay(wait)
+            // Inzwischen etwas anderes angefordert, oder dasselbe noch einmal - dann prüft das der neue Durchgang.
+            if (requestedModeId != wanted || lastRequestAt != requestedAt) return
+            val active = window.decorView.display?.mode ?: return
+            if (active.modeId == wanted) return
+            if (wait != SECOND_LOOK_MS) continue
+            EventLog.log("bildrate", "$rate Hz angefordert, das Gerät bleibt aber bei ${active.refreshRate} Hz - Anforderung zurückgenommen")
+            refusals[rate] = SystemClock.elapsedRealtime()
+            _refusedRate.value = rate
+            requestedModeId = 0
+            originalModeId = 0
+            window.attributes = window.attributes.apply { preferredDisplayModeId = active.modeId }
+        }
     }
 
     /**
@@ -100,6 +149,7 @@ class DisplayModeSwitcher(private val window: Window) {
      * weiter mit der Bildrate der letzten Sendung.
      */
     fun reset() {
+        _refusedRate.value = null
         if (requestedModeId == 0) return
         requestedModeId = 0
         val back = originalModeId
@@ -118,6 +168,9 @@ class DisplayModeSwitcher(private val window: Window) {
             private set
 
         const val SETTLE_MS = 7_000L
+
+        private const val SECOND_LOOK_MS = 5_000L
+        private const val REFUSAL_MS = 30 * 60_000L
     }
 }
 

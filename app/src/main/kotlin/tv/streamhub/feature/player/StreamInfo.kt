@@ -33,6 +33,8 @@ internal data class StreamStats(
     val droppedFrames: Int,
     val source: String,
     val displayHz: Float?,
+    /** Passend zum Bild angefordert, vom Gerät aber nicht eingestellt (siehe DisplayModeSwitcher). */
+    val refusedHz: Float? = null,
     /** "durchgereicht (Dolby Digital Plus)" bzw. "PCM 5.1, dekodiert mit FFmpeg" - null = noch kein Ton. */
     val audioOutput: String? = null,
     /** Dieser Player: "nicht gepuffert" bzw. "2× gepuffert (3,1 s)" (ReceptionMeter). */
@@ -84,7 +86,9 @@ internal fun StreamInfoPanel(stats: StreamStats, modifier: Modifier = Modifier) 
         stats.providerReception?.let { add("Anbieter" to it) }
         add("Verlorene Bilder" to stats.droppedFrames.toString())
         add("Quelle" to stats.source)
-        stats.displayHz?.let { add("Fernseher" to "${formatNumber(it)} Hz") }
+        stats.displayHz?.let { hz ->
+            add("Fernseher" to "${formatNumber(hz)} Hz" + stats.refusedHz?.let { " (${formatNumber(it)} Hz lehnt das Gerät ab)" }.orEmpty())
+        }
     }
     Column(
         modifier = modifier

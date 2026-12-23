@@ -5,6 +5,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Selbst-Update übers Heimnetz (siehe core/update/AppUpdater). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!--
+      Autostart (core/autostart, ab Werk aus): Neustart mitbekommen, im Hintergrund auf das Aufwachen
+      warten und - ab Android 10 nur mit SYSTEM_ALERT_WINDOW, die der Nutzer selbst erteilt - die App
+      nach vorn holen. Eingeblendet wird nie etwas.
+    -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- "Weiterschauen" auf dem Startbildschirm des Fernsehers (siehe core/tvhome/WatchNextRow). -->
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
 
@@ -86,6 +95,26 @@
             android:name=".core.tvhome.WatchNextPosters"
             android:authorities="${applicationId}.tvstartseite"
             android:exported="true" />
+
+        <!-- Autostart: eigener, schlanker Prozess - siehe core/autostart/Autostart. -->
+        <service
+            android:name=".core.autostart.AutostartService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:process=":autostart">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Opens the TV app when the device wakes up, if the user enabled autostart" />
+        </service>
+        <receiver
+            android:name=".core.autostart.BootReceiver"
+            android:enabled="false"
+            android:exported="false"
+            android:process=":autostart">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".core.update.UpdateStatusReceiver"

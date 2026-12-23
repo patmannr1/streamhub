@@ -66,6 +66,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -86,6 +87,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -96,6 +98,7 @@ import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.common.text.CueGroup
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -118,6 +121,8 @@ import tv.streamhub.core.designsystem.TvSafeArea
 import tv.streamhub.core.designsystem.endsAtLabel
 import tv.streamhub.core.designsystem.rememberClock
 import tv.streamhub.core.diagnostics.EventLog
+import tv.streamhub.core.diagnostics.MemoryGuard
+import tv.streamhub.core.diagnostics.movieBufferBytes
 import tv.streamhub.core.livetv.ChannelGroup
 import tv.streamhub.core.livetv.ChannelGrouping
 import tv.streamhub.core.player.AudioOutput
@@ -134,6 +139,7 @@ import tv.streamhub.core.player.applyLook
 import tv.streamhub.core.player.StreamHubRenderersFactory
 import tv.streamhub.core.player.LiveFeedStats
 import tv.streamhub.core.player.LiveLoadControl
+import tv.streamhub.core.player.LiveReserve
 import tv.streamhub.core.player.liveHlsMediaSource
 import tv.streamhub.core.remote.PlayerRemoteAction
 import tv.streamhub.core.remote.PlayerRemoteRequest
@@ -150,6 +156,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -190,6 +197,9 @@ private const val LIVE_PAUSE_BUFFER_BYTES = 40 * 1024 * 1024
  * Wie lange darüber hinaus, regelt LiveLoadControl.
  */
 private const val LIVE_REBUFFER_MS = 8000
+
+/** Liegt beim Anbieter so viel mehr bereit, als geladen ist, wartet dort ein ganzes Stück. */
+private const val LIVE_WAITING_PIECE_MS = 1_500L
 
 /** Stream-Info "Datenfluss": Mittel über so viele Sekunden. */
 private const val FLOW_WINDOW_S = 5
@@ -319,6 +329,8 @@ fun PlayerScreen(
     onRemoteStatus: ((playing: Boolean, positionMs: Long, durationMs: Long, behindLiveMs: Long) -> Unit)? = null,
     /** Gemessene Bildrate des Videos - der Aufrufer stellt den Fernseher passend ein. */
     onFrameRate: ((Float) -> Unit)? = null,
+    /** Bildwiederholrate, die das Gerät trotz Anforderung nicht einstellt (für die Stream-Info); null = keine. */
+    refusedHz: Float? = null,
     /**
      * Läuft vor dem Verbindungsaufbau - der Aufrufer stellt den Fernseher hier schon auf eine bekannte
      * Bildrate und wartet, bis HDMI wieder steht. Solange zeigt der Player den Ladekreis.
@@ -359,9 +371,12 @@ fun PlayerScreen(
         AudioOutput.effectiveCapabilities(context, audioOutputMode, AudioOutput.currentCapabilities(context))
     }
     val currentOnFrameRate by rememberUpdatedState(onFrameRate)
+    val currentRefusedHz by rememberUpdatedState(refusedHz)
     var measuredFps by remember { mutableStateOf<Float?>(null) }
+    // Nur direkt beim Anbieter nötig: Über Dispatcharr sammelt der eigene Server den Vorrat.
+    val buildsReserve = remember { isLive && DispatcharrLive.urlFor(target.liveStreamId(), streamUrl) == null }
     val renderersFactory = remember {
-        StreamHubRenderersFactory(context, audioOutputMode, audioCapabilities).apply {
+        StreamHubRenderersFactory(context, audioOutputMode, audioCapabilities, adjustableSpeed = buildsReserve).apply {
             setEnableDecoderFallback(true)
             this.onFrameRate = { fps ->
                 measuredFps = fps
@@ -372,7 +387,9 @@ fun PlayerScreen(
 
     // Direkt beim Anbieter: gesammelte und verpasste Stücke dieser Wiedergabe (siehe LiveFeed).
     val feedStats = remember { LiveFeedStats() }
+    val reserve = remember { LiveReserve() }
     val exoPlayer = remember {
+        MemoryGuard.makeRoom("Wiedergabe")
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setPreferredAudioLanguages(*AudioTrackPolicy.preferredLanguages.toTypedArray())
@@ -392,7 +409,9 @@ fun PlayerScreen(
                 thinList = { feedStats.pieces.get() > 0 },
             )
         } else {
-            DefaultLoadControl.Builder().build()
+            DefaultLoadControl.Builder()
+                .setTargetBufferBytes(movieBufferBytes(Runtime.getRuntime().maxMemory(), MemoryGuard.imagesOnHeap))
+                .build()
         }
         ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
@@ -403,6 +422,10 @@ fun PlayerScreen(
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                     .build(),
                 /* handleAudioFocus = */ !transientAudioFocus,
+            )
+            // Die Bildrate stellt die App selbst um. Bei gedrosseltem Tempo würde Media3 sonst krumme Raten anfordern.
+            .setVideoChangeFrameRateStrategy(
+                if (buildsReserve) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS,
             )
             .build()
     }
@@ -560,6 +583,8 @@ fun PlayerScreen(
     // Senderwechsel und das Ausblenden des Overlays hinweg.
     var showStreamInfo by remember { mutableStateOf(StreamInfoState.visible) }
     var droppedFrames by remember { mutableIntStateOf(0) }
+    val subtitleLift = remember { SubtitleLift() }
+    var bottomBarHeight by remember { mutableIntStateOf(0) }
     // Puffern/Neuverbinden dieser Wiedergabe - Empfangsmessung (Protokoll, Statusseite, Stream-Info).
     // Häufen sich die Aussetzer direkt beim Anbieter, wechselt der Player die Variante (LaunchedEffect unten).
     val roughPatch = remember { RoughPatch() }
@@ -630,11 +655,38 @@ fun PlayerScreen(
                 source = listOfNotNull(source, currentGroup?.takeIf { it.variants.size > 1 }?.let { group -> currentVariant?.let { group.labelOf(it) } })
                     .joinToString(" · "),
                 displayHz = displayView.display?.mode?.refreshRate,
+                refusedHz = currentRefusedHz,
                 audioOutput = AudioOutput.describeOutput(audioTrackConfig, audioDecoderName, audioOutputMode),
-                reception = listOfNotNull(reception.summary(), feedStats.summary()).joinToString(" · "),
+                reception = listOfNotNull(
+                    reception.summary(),
+                    feedStats.summary(),
+                    reserve.summary(),
+                    "Tempo ${(reserve.speed * 100).roundToInt()} %".takeIf { reserve.speed < LiveReserve.NORMAL },
+                ).joinToString(" · "),
                 providerReception = provider.takeIf { isLive && dispatcharrUrl != null },
             )
             delay(1000)
+        }
+    }
+    // Direkt beim Anbieter, der immer nur das jüngste Stück zeigt: nebenbei Vorrat aufbauen.
+    LaunchedEffect(exoPlayer) {
+        if (!buildsReserve) return@LaunchedEffect
+        var speed = LiveReserve.NORMAL
+        while (isActive) {
+            delay(LiveReserve.TICK_MS)
+            val output = audioTrackConfig
+            val wanted = reserve.onTick(
+                now = SystemClock.elapsedRealtime(),
+                bufferedMs = exoPlayer.bufferedPosition - exoPlayer.currentPosition,
+                full = !exoPlayer.isLoading &&
+                    exoPlayer.duration.let { it != C.TIME_UNSET && it - exoPlayer.bufferedPosition > LIVE_WAITING_PIECE_MS },
+                playing = exoPlayer.isPlaying,
+                possible = dispatcharrUrl == null && feedStats.pieces.get() > 0 &&
+                    output != null && Util.isEncodingLinearPcm(output.encoding) && !output.tunneling,
+            )
+            if (wanted == speed) continue
+            speed = wanted
+            exoPlayer.setPlaybackSpeed(speed)
         }
     }
     // Umschaltzeit messen: vom Bau dieses Players (= Senderwahl) bis zum ersten Bild, aufgeteilt in
@@ -941,6 +993,8 @@ fun PlayerScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onCues(cueGroup: CueGroup) = subtitleLift.onCues(cueGroup.cues)
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 reception.onIsPlaying(playing)
@@ -1095,7 +1149,7 @@ fun PlayerScreen(
                 droppedFrames = droppedFrames,
                 source = when {
                     isLive && dispatcharrUrl != null -> "über Dispatcharr"
-                    isLive -> listOfNotNull("direkt beim Anbieter", feedStats.summary()).joinToString(", ")
+                    isLive -> listOfNotNull("direkt beim Anbieter", feedStats.summary(), reserve.summary()).joinToString(", ")
                     target.sourceType.startsWith("EMBY") -> "Emby"
                     else -> "beim Anbieter"
                 },
@@ -1489,9 +1543,13 @@ fun PlayerScreen(
                     // Die View darf der Compose-Wurzel die Tasten nicht wegnehmen.
                     isFocusable = false
                     isFocusableInTouchMode = false
+                    subtitleLift.attach(this)
                 }
             },
-            update = { view -> view.subtitleView?.applyLook(subtitleLook) },
+            update = { view ->
+                view.subtitleView?.applyLook(subtitleLook)
+                subtitleLift.raiseAbove(if (overlayVisible && !mini) bottomBarHeight else 0)
+            },
         )
 
         if ((playbackState == Player.STATE_BUFFERING || awaitingAudioRestart || connecting) && !playbackFailed) {
@@ -1564,7 +1622,7 @@ fun PlayerScreen(
                     PlayerHeader(
                         target = target,
                         // Sendername ohne Qualitätszusatz - der steht, wenn es Varianten gibt, als Badge daneben.
-                        title = currentGroup?.displayName ?: target.title,
+                        title = currentGroup?.label ?: target.title,
                         variantLabel = currentGroup?.takeIf { it.variants.size > 1 }
                             ?.let { group -> currentVariant?.let { group.labelOf(it) } },
                         isLive = isLive,
@@ -1586,6 +1644,7 @@ fun PlayerScreen(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
+                            .onSizeChanged { bottomBarHeight = it.height }
                             .padding(horizontal = TvSafeArea.horizontal)
                             .padding(bottom = TvSafeArea.vertical),
                     ) {
@@ -2141,7 +2200,7 @@ private fun ChannelListPanel(
                             }
                             Column(modifier = Modifier.padding(start = 10.dp).weight(1f)) {
                                 Text(
-                                    text = channelLabel(channel.num, group.displayName, LocalAppSettings.current),
+                                    text = channelLabel(channel.num, group.label, LocalAppSettings.current),
                                     style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,

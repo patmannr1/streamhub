@@ -26,8 +26,12 @@ data class AppSettings(
      * Voreinstellung - die Nummern des Anbieters sind vierstellig und sagen im Alltag nichts.
      */
     val showChannelNumbers: Boolean = false,
+    /** Zwischenüberschriften des Anbieters ("*** SPORT ***") in den Senderlisten weglassen (siehe ChannelSeparators). */
+    val hideSeparators: Boolean = true,
     /** Beim App-Start gleich den zuletzt gesehenen Sender abspielen statt auf der Startseite zu landen. */
     val startWithLastChannel: Boolean = false,
+    /** Beim Aufwachen und Neustart des Geräts StreamHub öffnen (siehe core/autostart). */
+    val autostart: Boolean = false,
     /** Sprachbefehle über Hermes annehmen und Status/Programm dafür in den Redis schreiben. */
     val voiceControl: Boolean = true,
     /** Unter welchem Raum Hermes dieses Gerät anspricht; leer = nach Gerätetyp (siehe RemoteControl). */
@@ -74,6 +78,8 @@ data class AppSettings(
 class AppSettingsStore(private val context: Context) {
 
     private val showChannelNumbersKey = booleanPreferencesKey("show_channel_numbers")
+    private val hideSeparatorsKey = booleanPreferencesKey("hide_separators")
+    private val autostartKey = booleanPreferencesKey("autostart")
     private val startWithLastChannelKey = booleanPreferencesKey("start_with_last_channel")
     private val voiceControlKey = booleanPreferencesKey("voice_control")
     private val roomKey = stringPreferencesKey("voice_room")
@@ -99,7 +105,9 @@ class AppSettingsStore(private val context: Context) {
     val settings: Flow<AppSettings> = context.appSettingsDataStore.data.map { prefs ->
         AppSettings(
             showChannelNumbers = prefs[showChannelNumbersKey] ?: false,
+            hideSeparators = prefs[hideSeparatorsKey] ?: true,
             startWithLastChannel = prefs[startWithLastChannelKey] ?: false,
+            autostart = prefs[autostartKey] ?: false,
             voiceControl = prefs[voiceControlKey] ?: true,
             room = prefs[roomKey] ?: "",
             matchFrameRate = prefs[matchFrameRateKey] ?: true,
@@ -122,11 +130,11 @@ class AppSettingsStore(private val context: Context) {
 
     /**
      * Was mit einer Sicherung auf ein anderes Gerät umzieht. Nicht dabei: Raum, Sprachsteuerung,
-     * Tonausgabe, Bildwiederholrate, Startbildschirm und Dispatcharr - das hängt am Gerät und am Fernseher davor.
+     * Tonausgabe, Bildwiederholrate, Startbildschirm, Autostart und Dispatcharr - das hängt am Gerät und am Fernseher davor.
      */
     private val portableSwitches = listOf(
         showChannelNumbersKey, startWithLastChannelKey, vodUnwatchedOnlyKey, seriesUnwatchedOnlyKey, showScoresKey,
-        festiveDecorKey, externalPlotsKey,
+        festiveDecorKey, externalPlotsKey, hideSeparatorsKey,
     )
     private val portableTexts = listOf(
         vodSortKey, seriesSortKey, homeLayoutKey, streamingAppsKey, streamingAppOrderKey,
@@ -164,6 +172,14 @@ class AppSettingsStore(private val context: Context) {
 
     suspend fun setStartWithLastChannel(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[startWithLastChannelKey] = enabled }
+    }
+
+    suspend fun setHideSeparators(hide: Boolean) {
+        context.appSettingsDataStore.edit { it[hideSeparatorsKey] = hide }
+    }
+
+    suspend fun setAutostart(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[autostartKey] = enabled }
     }
 
     suspend fun setMatchFrameRate(enabled: Boolean) {

@@ -3,6 +3,7 @@ package tv.streamhub.core.remote
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import tv.streamhub.core.diagnostics.MemoryGuard
 import tv.streamhub.core.epg.EpgImporter
 import tv.streamhub.core.player.DispatcharrLive
 import tv.streamhub.core.provider.ProviderIds
@@ -11,6 +12,7 @@ import tv.streamhub.core.repository.XtreamRepository
 import tv.streamhub.core.settings.AppSettingsStore
 import tv.streamhub.core.sync.RedisClient
 import tv.streamhub.core.sync.SyncSettingsStore
+import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -102,6 +104,8 @@ class RemoteControl(
     private val epgImporter: EpgImporter,
     private val versionName: String,
     private val scope: CoroutineScope,
+    /** Für die Programmdatei, bis sie übertragen ist. */
+    private val cacheDir: File,
 ) {
     private val commandChannel = Channel<RemoteCommand>(Channel.UNLIMITED)
     private val pending = AtomicInteger(0)
@@ -333,7 +337,7 @@ class RemoteControl(
 
     /**
      * Senderliste und Programm in den Redis legen, wenn sich etwas geändert hat. Die Senderliste ist
-     * klein (~200 KB) und wird über ihre Prüfsumme verglichen; das Programm (~2 MB) nur, wenn dieses
+     * klein (~200 KB) und wird über ihre Prüfsumme verglichen; das Programm (bis ~9 MB) nur, wenn dieses
      * Gerät einen neueren EPG-Stand hat als der Export - so überschreibt ein Gerät mit altem Programm
      * nicht den frischen Export des anderen.
      *
@@ -355,8 +359,8 @@ class RemoteControl(
 
         val channels = repository.voiceChannels()
         if (channels.isEmpty()) return
-        val channelJson = buildString {
-            append("{\"geraet\":").append(JsonPrimitive(room)).append(",\"sender\":[")
+        val channelList = buildString {
+            append('[')
             channels.forEachIndexed { index, channel ->
                 if (index > 0) append(',')
                 append("{\"n\":").append(JsonPrimitive(channel.name))
@@ -370,9 +374,10 @@ class RemoteControl(
                 channel.num?.let { append(",\"nr\":").append(it) }
                 append('}')
             }
-            append("]}")
+            append(']')
         }
-        val channelHash = sha1(channelJson)
+        // Ohne den Gerätenamen: sonst hielte jedes Gerät die gleiche Liste des anderen für veraltet.
+        val channelHash = sha1(channelList)
         val storedHash = stored?.get("sender_hash")?.jsonPrimitive?.contentOrNull
         val writeChannels = channelHash != storedHash
 
@@ -380,7 +385,6 @@ class RemoteControl(
         val writeEpg = epgStand > 0 && epgStand > storedLong("epg_stand")
         if (!writeChannels && !writeEpg) return
 
-        val epgJson = if (writeEpg) buildEpgJson(epgStand, channels.flatMapTo(HashSet()) { it.epgIds }) else null
         val now = System.currentTimeMillis()
         val stand = buildJsonObject {
             put("geraet", room)
@@ -391,45 +395,39 @@ class RemoteControl(
             put("epg_stand", if (writeEpg) epgStand else storedLong("epg_stand"))
             put("epg_zeit", if (writeEpg) now else storedLong("epg_zeit"))
         }.toString()
-        redis(timeoutMs = EXPORT_TIMEOUT_MS) { r ->
-            if (writeChannels) r.set(KEY_SENDER, channelJson)
-            if (epgJson != null) r.set(KEY_PROGRAMM, epgJson)
-            r.set(KEY_STAND, stand)
+        val guide = File(cacheDir, GUIDE_FILE)
+        try {
+            if (writeEpg) {
+                MemoryGuard.makeRoom("Programm für die Sprachsteuerung")
+                writeGuide(guide, epgStand, channels.flatMapTo(HashSet()) { it.epgIds })
+            }
+            val sent = redis(timeoutMs = EXPORT_TIMEOUT_MS) { r ->
+                if (writeChannels) r.set(KEY_SENDER, "{\"geraet\":${JsonPrimitive(room)},\"sender\":$channelList}")
+                if (writeEpg) r.set(KEY_PROGRAMM, guide)
+                r.set(KEY_STAND, stand)
+                true
+            }
+            if (sent != true) return
+            Log.i(
+                TAG,
+                "Export: ${channels.size} Sender${if (writeChannels) " (neu)" else ""}" +
+                    if (writeEpg) ", Programm ${guide.length() / 1024} KB" else "",
+            )
+        } finally {
+            guide.delete()
         }
-        Log.i(
-            TAG,
-            "Export: ${channels.size} Sender${if (writeChannels) " (neu)" else ""}" +
-                (epgJson?.let { ", Programm ${it.length / 1024} KB" } ?: ""),
-        )
     }
 
-    /** `{"stand":…, "programm": {"ZDF.de": [[beginn_s, ende_s, "Titel", "Episodentitel"|null], …], …}}` */
-    private suspend fun buildEpgJson(stand: Long, epgIds: Set<String>): String {
-        val rows = repository.epgExportRows(System.currentTimeMillis() - EPG_EXPORT_PAST_MS)
-        val out = StringBuilder(rows.size * 48)
-        out.append("{\"stand\":").append(stand).append(",\"programm\":{")
-        var currentId: String? = null
-        var firstChannel = true
-        var firstRow = true
-        for (row in rows) {
-            if (row.epgChannelId !in epgIds) continue
-            if (row.epgChannelId != currentId) {
-                if (currentId != null) out.append(']')
-                if (!firstChannel) out.append(',')
-                firstChannel = false
-                out.append(JsonPrimitive(row.epgChannelId)).append(":[")
-                currentId = row.epgChannelId
-                firstRow = true
+    /** Immer nur ein paar Sender auf einmal aus der Datenbank, siehe [GuideWriter]. */
+    private suspend fun writeGuide(file: File, stand: Long, epgIds: Set<String>) {
+        val from = System.currentTimeMillis() - EPG_EXPORT_PAST_MS
+        file.bufferedWriter().use { out ->
+            val guide = GuideWriter(out, stand)
+            for (ids in epgIds.sorted().chunked(GUIDE_CHANNELS_AT_ONCE)) {
+                repository.epgExportRows(ids, from).forEach(guide::add)
             }
-            if (!firstRow) out.append(',')
-            firstRow = false
-            out.append('[').append(row.startMillis / 1000).append(',').append(row.endMillis / 1000).append(',')
-            out.append(JsonPrimitive(row.title)).append(',')
-            out.append(row.subtitle?.takeIf { it.isNotBlank() }?.let { JsonPrimitive(it).toString() } ?: "null").append(']')
+            guide.finish()
         }
-        if (currentId != null) out.append(']')
-        out.append("}}")
-        return out.toString()
     }
 
     // ---------- Hilfen ----------
@@ -457,6 +455,8 @@ class RemoteControl(
         private const val KEY_SENDER = "streamhub:sprache:sender"
         private const val KEY_PROGRAMM = "streamhub:sprache:programm"
         private const val KEY_STAND = "streamhub:sprache:stand"
+        private const val GUIDE_FILE = "programm-export.json"
+        private const val GUIDE_CHANNELS_AT_ONCE = 25
         private const val QUITTUNG_TTL_S = 300
         private const val HEARTBEAT_MS = 60_000L
 

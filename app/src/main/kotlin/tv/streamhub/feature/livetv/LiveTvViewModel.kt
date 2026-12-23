@@ -74,10 +74,9 @@ class LiveTvViewModel(
                 else -> combine(
                     repository.observeChannels(categoryId),
                     repository.observeVariantPrefs(),
-                    repository.observeListPrefs(),
-                ) { list, prefs, listPrefs ->
-                    ChannelGrouping.group(list, prefs)
-                        .filterNot { listPrefs[ListPrefEntity.channelKey(it.key)]?.hidden == true }
+                    repository.observeChannelVisibility(),
+                ) { list, prefs, visibility ->
+                    ChannelGrouping.group(list, prefs).filter(visibility::shows)
                 }
             }
         }

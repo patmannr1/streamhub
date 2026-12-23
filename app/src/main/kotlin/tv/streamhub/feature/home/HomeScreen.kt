@@ -227,6 +227,7 @@ fun HomeScreen(
     val recentlyWatched by viewModel.recentlyWatched.collectAsState()
     val recentChannels by viewModel.recentChannels.collectAsState()
     val savedFavoriteChannels by viewModel.favoriteChannels.collectAsState()
+    val twinLabels by viewModel.twinLabels.collectAsState()
     val channelNowPlaying by viewModel.channelNowPlaying.collectAsState()
     val newMovies by viewModel.newMovies.collectAsState()
     val newSeries by viewModel.newSeries.collectAsState()
@@ -544,7 +545,7 @@ fun HomeScreen(
                         ) {
                             itemsIndexed(homeFavorites, key = { _, c -> "fav_${c.streamId}" }) { index, channel ->
                                 ChannelNowTile(
-                                    title = channel.name,
+                                    title = twinLabels[channel.streamId] ?: channel.name,
                                     logoUrl = channel.streamIcon,
                                     nowPlaying = channelNowPlaying[channel.streamId],
                                     moving = channel.streamId == favoriteMover.moving,
@@ -1279,7 +1280,7 @@ private val MARKABLE_ENTRY_TYPES = setOf("VOD", "SERIES_EPISODE", "EMBY_VIDEO")
 /** Was das Kontextmenü auf der Startseite gerade zeigt. */
 private sealed class HomeMenu(val title: String, val subtitle: String?) {
     class Entry(val entry: WatchHistoryEntity, val row: HomeRow, val playLabel: String) : HomeMenu(entry.title, entry.subtitle)
-    class App(val app: StreamingApp) : HomeMenu(app.name, "Wieder einblenden: Einstellungen → Streaming-Apps")
+    class App(val app: StreamingApp) : HomeMenu(app.name, "Wieder einblenden: Einstellungen → Startseite")
     class Favorite(val channel: LiveChannelEntity) : HomeMenu(channel.name, "Favorit")
     class NewEpisodes(val favorite: MediaFavoriteEntity, val seriesId: Int) : HomeMenu(favorite.title, "Neue Folgen")
     class Media(

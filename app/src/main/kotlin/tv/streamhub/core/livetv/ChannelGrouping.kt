@@ -13,9 +13,15 @@ data class ChannelGroup(
     val displayName: String,
     val variants: List<LiveChannelEntity>,
     val preferredStreamId: Int? = null,
+    /** Name des Anbieters, wenn in derselben Liste ein gleichnamiger Sender eines anderen steht (siehe [ChannelGrouping.markTwins]). */
+    val provider: String? = null,
 ) {
     val best: LiveChannelEntity
         get() = variants.firstOrNull { it.streamId == preferredStreamId } ?: variants.first()
+
+    /** Für Kacheln und Listen: [displayName], bei Zwillingen mit dem Anbieter dahinter. */
+    val label: String
+        get() = provider?.let { "$displayName · $it" } ?: displayName
 
     fun contains(streamId: Int?): Boolean = streamId != null && variants.any { it.streamId == streamId }
 
@@ -114,6 +120,19 @@ object ChannelGrouping {
             "sd" == q -> 40
             // Sat, Kabel, 1080p, FHD ...: volle Sendequalität wie die Variante ohne Zusatz.
             else -> 80
+        }
+    }
+
+    /**
+     * Derselbe Sender von zwei Anbietern steht in den Favoriten zweimal gleich da - dann gehört der
+     * Anbieter dazu. [labels]: Platz → Name, leer bei nur einem Anbieter.
+     */
+    fun markTwins(groups: List<ChannelGroup>, labels: Map<Int, String>): List<ChannelGroup> {
+        if (labels.isEmpty()) return groups
+        fun slotOf(group: ChannelGroup) = ProviderIds.slotOf(group.best.streamId)
+        val slots = groups.groupBy({ it.displayName.lowercase() }, ::slotOf)
+        return groups.map { group ->
+            if (slots.getValue(group.displayName.lowercase()).distinct().size < 2) group else group.copy(provider = labels[slotOf(group)])
         }
     }
 

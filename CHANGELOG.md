@@ -5,6 +5,23 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.26
+
+- Einstellungen aufgeräumt: Statt einer langen Seite gibt es links sieben Bereiche (Allgemein, Startseite, Live TV, Bild/Ton/Untertitel, Anbieter und Quellen, Geräte und Sicherung, Hilfe und Info), rechts steht, was darin steckt. Hoch und Runter wechselt den Bereich, Rechts oder OK führt hinein, Zurück wieder zur Liste. Weggefallen ist nichts
+- Nach dem Sichern, dem Fehlerbericht oder dem Ändern eines Anbieters landet man in den Einstellungen wieder bei dem Knopf, von dem aus man losgegangen ist
+- Status und Fehlerprotokoll lassen sich mit Hoch und Runter ganz durchblättern
+- Autostart (Einstellungen → Allgemein, ab Werk aus): StreamHub öffnet sich von selbst, sobald das Gerät aufwacht oder neu startet, auf Wunsch gleich mit dem zuletzt gesehenen Sender. Ab Android 10 ist dafür einmalig die Erlaubnis "Über anderen Apps einblenden" nötig, der Weg dorthin steht unter dem Schalter. Spielt beim Aufwachen schon eine andere App, bleibt StreamHub im Hintergrund
+- Trennzeilen wie "*** SPORT ***" oder "+++ Kino +++", mit denen Anbieter ihre Senderliste gliedern, erscheinen nicht mehr in Senderliste, Suche und beim Umschalten. In den Einstellungen unter "Live TV" lassen sie sich wieder anzeigen, Favoriten bleiben immer sichtbar
+- Untertitel rutschen nach oben, solange im Player die Bedienleiste zu sehen ist
+- Nach dem Einrichten lädt StreamHub Sender und Programm sofort statt erst nach einer Dreiviertelminute
+- Live TV: Wer aus dem Player zurückkommt, steht wieder bei der zuletzt gewählten Kategorie statt am Anfang der Liste
+- Filme und Serien: Rechts von der obersten Kategorie führt zu den Titeln, nicht mehr nach oben zu "Live TV"
+- Gleichnamige Favoriten von zwei Anbietern zeigen den Namen des Anbieters
+- Lehnt das Gerät die passende Bildwiederholrate ab, nimmt StreamHub die Anforderung zurück. Die Stream-Info zeigt dann, welche Rate nicht ging
+- Braucht deutlich weniger Speicher, wenn der Anbieter sehr viele Filme, Serien und Sender hat. Das macht vor allem ältere und kleinere Geräte wie den Fire TV Stick stabiler: Kataloge und Fernsehprogramm werden jetzt Stück für Stück verarbeitet, und Filme laden nur noch so viel voraus, wie das Gerät verkraftet
+- Live TV: Zeigt der Anbieter immer nur das jüngste Stück der Sendung, legt StreamHub in den ersten Minuten unbemerkt einen Vorrat von etwa zehn Sekunden an und überbrückt damit kurze Aussetzer. Dafür läuft der Sender anfangs drei Prozent langsamer, die Tonhöhe bleibt gleich. Das geht nur, wenn StreamHub den Ton selbst dekodiert, nicht bei durchgereichtem Dolby-Ton. Die Stream-Info zeigt, wenn es gerade passiert
+- Stürzt die App ab, steht im Protokoll jetzt auch, wie voll der Speicher war
+
 ## 0.9.23
 
 - Mehrere Fernsehanbieter gleichzeitig: In den Einstellungen unter "Quellen" lassen sich weitere Anbieter hinzufügen, Xtream-Zugänge und M3U-Listen gemischt, bis zu neun. Live TV, Filme und Serien zeigen die Kategorien nach Anbieter geordnet, Favoriten und Suche umfassen alle. Fällt ein Anbieter aus, laufen die anderen weiter

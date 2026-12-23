@@ -31,3 +31,20 @@ fun <T> LazyListScope.providerSections(
         items(own, key = key) { row(it) }
     }
 }
+
+/** An wievielter Stelle von [providerSections] die Kategorie [wanted] steht (Überschriften zählen mit); null = nicht dabei. */
+fun <T> providerSectionIndex(
+    categories: List<T>,
+    labels: Map<Int, String>,
+    categoryId: (T) -> String,
+    onTop: (T) -> Boolean,
+    wanted: String,
+): Int? {
+    val rows: List<T?> = if (labels.isEmpty()) {
+        categories
+    } else {
+        val (top, rest) = categories.partition(onTop)
+        top + rest.groupBy { ProviderIds.slotOf(categoryId(it)) }.values.flatMap { own -> listOf(null) + own }
+    }
+    return rows.indexOfFirst { it != null && categoryId(it) == wanted }.takeIf { it >= 0 }
+}

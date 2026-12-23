@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -19,14 +20,12 @@ import tv.streamhub.core.livetv.M3uPlaylist
 import tv.streamhub.core.network.XtreamApiService
 import tv.streamhub.core.network.XtreamEpisodeDto
 import tv.streamhub.core.network.XtreamLiveCategoryDto
-import tv.streamhub.core.network.XtreamLiveStreamDto
 import tv.streamhub.core.network.XtreamLoginResponse
 import tv.streamhub.core.network.XtreamSeriesInfoResponse
 import tv.streamhub.core.network.XtreamServerInfo
 import tv.streamhub.core.network.XtreamUserInfo
 import tv.streamhub.core.network.XtreamVodCategoryDto
 import tv.streamhub.core.network.XtreamVodInfoResponse
-import tv.streamhub.core.network.XtreamVodStreamDto
 import tv.streamhub.core.provider.ProviderIds
 import tv.streamhub.core.provider.TvProvider
 import tv.streamhub.core.security.XtreamCredentials
@@ -93,10 +92,10 @@ class XtreamProvidersTest {
             "getLiveCategories" -> listOf(XtreamLiveCategoryDto("1", "Deutschland $host"))
             "getLiveStreams" -> {
                 whileLoading(host)
-                listOf(XtreamLiveStreamDto(101, "ARD HD", categoryId = "1", epgChannelId = JsonPrimitive("ard.de")))
+                """[{"stream_id":101,"name":"ARD HD","category_id":"1","epg_channel_id":"ard.de"}]""".toResponseBody()
             }
             "getVodCategories" -> listOf(XtreamVodCategoryDto("9", "Neu"))
-            "getVodStreams" -> listOf(XtreamVodStreamDto(7, "Film $host", categoryId = "9"))
+            "getVodStreams" -> """[{"stream_id":7,"name":"Film $host","category_id":"9"}]""".toResponseBody()
             "getVodInfo" -> XtreamVodInfoResponse(buildJsonObject { put("genre", JsonPrimitive(host)) })
             "getSeriesInfo" -> XtreamSeriesInfoResponse(episodes = mapOf("1" to listOf(XtreamEpisodeDto("55", containerExtension = "mkv"))))
             else -> error(name)

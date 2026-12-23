@@ -6,6 +6,7 @@ import tv.streamhub.core.database.EpgDao
 import tv.streamhub.core.database.EpgProgramEntity
 import tv.streamhub.core.database.LiveChannelEntity
 import tv.streamhub.core.database.LiveTvDao
+import tv.streamhub.core.diagnostics.MemoryGuard
 import tv.streamhub.core.network.NetworkModule
 import tv.streamhub.core.provider.ProviderIds
 import tv.streamhub.core.provider.TvProvider
@@ -130,6 +131,7 @@ class EpgImporter(
         var failure: Exception? = null
         var failed = 0
         _state.value = EpgImportState.Running(0)
+        MemoryGuard.makeRoom("Programm laden")
         for (provider in providers) {
             val slot = provider.slot
             fun removed() = synchronized(removals) { removals[slot] != removalsBefore[slot] }

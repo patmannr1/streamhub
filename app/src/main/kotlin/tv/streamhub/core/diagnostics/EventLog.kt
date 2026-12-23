@@ -262,13 +262,29 @@ object EventLog {
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            // Bei vollem Speicher ginge sonst nicht einmal das Schreiben des Berichts.
+            val memory = runCatching { MemoryGuard.describe() }.getOrDefault("")
+            if (error is OutOfMemoryError) MemoryGuard.releaseImages()
             runCatching {
                 val trace = Log.getStackTraceString(error).lineSequence().take(40).joinToString("\n")
-                crashFile.writeText("StreamHub $version, Thread ${thread.name}: $trace")
+                crashFile.writeText("StreamHub $version, Thread ${thread.name}, Speicher: $memory: $trace")
             }
+            // Ohne Fehlerstelle: wenigstens festhalten, woran die App gerade arbeitete.
+            if (error is OutOfMemoryError && error.stackTrace.isEmpty()) runCatching { crashFile.appendText(runningWork()) }
             previous?.uncaughtException(thread, error)
         }
     }
+
+    /** Je Thread die obersten eigenen Aufrufe. */
+    private fun runningWork(): String = Thread.getAllStackTraces().entries
+        .mapNotNull { (thread, frames) ->
+            frames.filter { it.className.startsWith("tv.streamhub.") && !it.className.startsWith(EventLog::class.java.name) }
+                .take(3)
+                .takeIf { it.isNotEmpty() }
+                ?.joinToString(" < ", prefix = "${thread.name}: ")
+        }
+        .take(8)
+        .joinToString("\n", prefix = "\n")
 
     private val CREDENTIALS_IN_PATH = Regex("""/(live|movie|series|timeshift)/[^/\s]+/[^/\s]+/""")
     private val TOKENS = Regex("""((?:api_key|apikey|password|username|X-Emby-Token)=)[^&\s]+""", RegexOption.IGNORE_CASE)

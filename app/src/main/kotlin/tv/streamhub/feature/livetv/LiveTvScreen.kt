@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,6 +53,7 @@ import tv.streamhub.core.designsystem.ChannelLogo
 import tv.streamhub.core.designsystem.ProgressBar
 import tv.streamhub.core.designsystem.SidebarItem
 import tv.streamhub.core.provider.ProviderIds
+import tv.streamhub.feature.common.providerSectionIndex
 import tv.streamhub.feature.common.providerSections
 import tv.streamhub.core.designsystem.StreamHubFocus
 import tv.streamhub.core.designsystem.StreamHubShapes
@@ -80,6 +82,15 @@ import tv.streamhub.core.livetv.FavoriteOrder
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** So lange wartet die Seitenleiste auf die Startkategorie, bevor sie oben beginnt. */
+private const val START_CATEGORY_WAIT_MS = 1_000L
+
+/** So viele Zeilen stehen über der gewählten Kategorie, wenn die Seitenleiste zu ihr springt. */
+private const val SIDEBAR_LEAD_ROWS = 4
 
 @OptIn(FlowPreview::class)
 @Composable
@@ -108,6 +119,9 @@ fun LiveTvScreen(
     val listPrefs by viewModel.listPrefs.collectAsState()
     val providerLabels by viewModel.providerLabels.collectAsState()
     val sidebarFocusRequester = remember { FocusRequester() }
+    val selectedFocusRequester = remember { FocusRequester() }
+    val sidebarState = rememberLazyListState()
+    fun isPinned(category: LiveCategoryEntity) = listPrefs[ListPrefEntity.categoryKey(category.categoryId)]?.pinned == true
     val gridFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
     // Mit Mini-Player rechts drei statt fünf Spalten.
@@ -169,9 +183,24 @@ fun LiveTvScreen(
     // ersten Favoriten ("★ Favoriten" erscheint) den Fokus aus dem Raster in die Seitenleiste.
     val hasCategories = categories.isNotEmpty()
     LaunchedEffect(hasCategories) {
-        if (hasCategories) {
-            runCatching { sidebarFocusRequester.requestFocus() }
+        if (!hasCategories) return@LaunchedEffect
+        // Zurück aus dem Player: die Seitenleiste steht wieder bei der gewählten Kategorie, nicht ganz oben.
+        // Beim allerersten Mal wird die Startkategorie gerade erst bestimmt.
+        val selected = withTimeoutOrNull(START_CATEGORY_WAIT_MS) { snapshotFlow { selectedCategoryId }.filterNotNull().first() }
+        val row = if (selected == null || selected == FAVORITES_CATEGORY_ID) {
+            null
+        } else {
+            providerSectionIndex(categories, providerLabels, { it.categoryId }, ::isPinned, selected)
         }
+        if (row != null) {
+            // +1 für die Favoriten darüber; ein paar Zeilen Vorlauf, damit man sieht, was davor kommt.
+            sidebarState.scrollToItem((row + 1 - SIDEBAR_LEAD_ROWS).coerceAtLeast(0))
+            repeat(10) {
+                withFrameNanos { }
+                if (runCatching { selectedFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            }
+        }
+        runCatching { sidebarFocusRequester.requestFocus() }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -189,6 +218,7 @@ fun LiveTvScreen(
 
         Row(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
+                state = sidebarState,
                 modifier = Modifier
                     .width(260.dp)
                     .fillMaxHeight()
@@ -203,7 +233,6 @@ fun LiveTvScreen(
                         onClick = { viewModel.selectCategory(FAVORITES_CATEGORY_ID) },
                     )
                 }
-                fun isPinned(category: LiveCategoryEntity) = listPrefs[ListPrefEntity.categoryKey(category.categoryId)]?.pinned == true
                 providerSections(
                     categories = categories,
                     labels = providerLabels,
@@ -216,6 +245,7 @@ fun LiveTvScreen(
                         selected = category.categoryId == selectedCategoryId,
                         onClick = { viewModel.selectCategory(category.categoryId) },
                         onLongClick = { menuCategory = category },
+                        modifier = if (category.categoryId == selectedCategoryId) Modifier.focusRequester(selectedFocusRequester) else Modifier,
                     )
                 }
             }
@@ -257,7 +287,7 @@ fun LiveTvScreen(
                         items(groups, key = { it.key }) { group ->
                             ChannelTile(
                                 channel = group.best,
-                                displayName = group.displayName,
+                                displayName = group.label,
                                 variantHint = if (group.variants.size > 1) "+${group.variants.size - 1}" else null,
                                 nowPlaying = nowPlaying[group.best.streamId],
                                 isFavorite = group.variants.any { it.streamId in favoriteIds },
@@ -283,7 +313,7 @@ fun LiveTvScreen(
     }
     menuGroup?.let { group ->
         ContextMenu(
-            title = group.displayName,
+            title = group.label,
             subtitle = if (group.variants.size > 1) "${group.variants.size} Qualitätsvarianten" else null,
             actions = listOfNotNull(
                 MenuAction("Ansehen", R.drawable.ic_play) { onChannelSelected(group.best) },

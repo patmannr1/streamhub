@@ -22,8 +22,10 @@ import tv.streamhub.core.database.VodItemEntity
 import tv.streamhub.core.description.ExternalPlots
 import tv.streamhub.core.description.PlotSource
 import tv.streamhub.core.description.TitleKind
+import tv.streamhub.core.diagnostics.MemoryGuard
 import tv.streamhub.core.livetv.ChannelGroup
 import tv.streamhub.core.livetv.ChannelGrouping
+import tv.streamhub.core.livetv.ChannelVisibility
 import tv.streamhub.core.livetv.FavoriteOrder
 import tv.streamhub.core.livetv.M3uParser
 import tv.streamhub.core.livetv.M3uPlaylist
@@ -49,7 +51,12 @@ import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import tv.streamhub.core.network.SharedTexts
 import tv.streamhub.core.network.XtreamApiService
+import tv.streamhub.core.network.XtreamLiveStreamDto
+import tv.streamhub.core.network.XtreamSeriesDto
+import tv.streamhub.core.network.XtreamVodStreamDto
+import tv.streamhub.core.network.mapJsonList
 import tv.streamhub.core.network.XtreamEpgListingDto
 import tv.streamhub.core.network.XtreamLoginResponse
 import tv.streamhub.core.network.decodeXtreamText
@@ -69,6 +76,7 @@ import java.util.TimeZone
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.contentOrNull
 
@@ -165,6 +173,8 @@ class XtreamRepository(
     private val seriesDao: SeriesDao,
     private val apiFactory: (baseUrl: String) -> XtreamApiService,
     private val externalPlots: ExternalPlots,
+    /** Einstellung "Trennzeilen ausblenden" (siehe ChannelSeparators). */
+    private val hideSeparators: Flow<Boolean> = flowOf(true),
     private val playlistClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -214,11 +224,14 @@ class XtreamRepository(
      * Name des Anbieters für die Anzeige - nur, wenn es mehrere gibt. Mit einem einzigen sieht alles
      * aus wie immer.
      */
-    fun providerLabel(slot: Int): String? = _providers.value.takeIf { it.size > 1 }?.let { TvProvider.labels(it)[slot] }
+    fun providerLabel(slot: Int): String? = providerLabels(_providers.value)[slot]
 
     /** Wie [providerLabel], als Flow: Platz → Name, leer bei nur einem Anbieter. */
     fun observeProviderLabels(): Flow<Map<Int, String>> =
-        _providers.map { if (it.size > 1) TvProvider.labels(it) else emptyMap() }.distinctUntilChanged()
+        _providers.map(::providerLabels).distinctUntilChanged()
+
+    private fun providerLabels(providers: List<TvProvider>): Map<Int, String> =
+        if (providers.size > 1) TvProvider.labels(providers) else emptyMap()
 
     /** Kategorien nach Anbieter geordnet; innerhalb eines Anbieters bleibt die Reihenfolge, wie sie ist. */
     private fun <T> Flow<List<T>>.byProvider(categoryId: (T) -> String): Flow<List<T>> =
@@ -425,18 +438,18 @@ class XtreamRepository(
         val api = session.api ?: return checkPlaylist(creds).mapCatching { playlist -> store(session) { storePlaylist(slot, playlist) } }
         return try {
             val categoriesDto = api.getLiveCategories(creds.username, creds.password)
-            val channelsDto = api.getLiveStreams(creds.username, creds.password)
-
+            MemoryGuard.makeRoom("Senderliste")
+            val texts = SharedTexts()
             val categories = categoriesDto.map {
                 LiveCategoryEntity(categoryId = ProviderIds.text(slot, it.categoryId), categoryName = it.categoryName)
             }
-            val channels = channelsDto.mapNotNull { dto ->
-                val categoryId = dto.categoryId ?: return@mapNotNull null
-                val id = ProviderIds.id(slot, dto.streamId) ?: return@mapNotNull null
+            val channels = api.getLiveStreams(creds.username, creds.password).mapJsonList(XtreamLiveStreamDto.serializer()) { dto ->
+                val categoryId = dto.categoryId ?: return@mapJsonList null
+                val id = ProviderIds.id(slot, dto.streamId) ?: return@mapJsonList null
                 LiveChannelEntity(
                     streamId = id,
                     name = dto.name,
-                    categoryId = ProviderIds.text(slot, categoryId),
+                    categoryId = texts.of(ProviderIds.text(slot, categoryId)),
                     streamIcon = dto.streamIcon,
                     num = dto.num,
                     hasArchive = dto.tvArchive.toIntOrZero() > 0,
@@ -538,9 +551,8 @@ class XtreamRepository(
 
     /** Sender einer Kategorie für die Senderliste des Players - Dubletten zusammengefasst, ohne ausgeblendete. */
     suspend fun channelGroupsInCategory(categoryId: String): List<ChannelGroup> {
-        val hidden = hiddenChannelKeys()
-        return ChannelGrouping.group(liveTvDao.observeChannels(categoryId).first(), variantPrefs())
-            .filterNot { ListPrefEntity.channelKey(it.key) in hidden }
+        val visibility = channelVisibility()
+        return ChannelGrouping.group(liveTvDao.observeChannels(categoryId).first(), variantPrefs()).filter(visibility::shows)
     }
 
     /** Zapp-Liste für den Player: die Kategorie des laufenden Senders, Dubletten zusammengefasst. */
@@ -553,8 +565,7 @@ class XtreamRepository(
      */
     suspend fun zapGroupsFor(streamId: Int, favorites: Boolean): List<ChannelGroup> {
         if (favorites) return favoriteChannelGroups()
-        val hidden = hiddenChannelKeys()
-        return channelGroupsInCategoryOf(streamId).filterNot { ListPrefEntity.channelKey(it.key) in hidden }
+        return channelGroupsInCategoryOf(streamId).filter(channelVisibility()::shows)
     }
 
     // ---------- Eigene Ordnung: ausblenden, anheften ----------
@@ -562,8 +573,13 @@ class XtreamRepository(
     fun observeListPrefs(): Flow<Map<String, ListPrefEntity>> =
         listPrefDao.observeAll().map { list -> list.associateBy { it.key } }
 
-    private suspend fun hiddenChannelKeys(): Set<String> =
-        listPrefDao.all().filter { it.hidden }.mapTo(HashSet()) { it.key }
+    fun observeChannelVisibility(): Flow<ChannelVisibility> =
+        combine(listPrefDao.observeAll(), hideSeparators, ::visibilityOf)
+
+    private suspend fun channelVisibility(): ChannelVisibility = visibilityOf(listPrefDao.all(), hideSeparators.first())
+
+    private fun visibilityOf(prefs: List<ListPrefEntity>, hideSeparators: Boolean) =
+        ChannelVisibility(prefs.filter { it.hidden }.mapTo(HashSet()) { it.key }, hideSeparators)
 
     suspend fun setHidden(key: String, label: String, hidden: Boolean) {
         val current = listPrefDao.get(key)
@@ -580,7 +596,7 @@ class XtreamRepository(
     }
 
     suspend fun favoriteChannelGroups(): List<ChannelGroup> =
-        favoriteGroups(sortedFavorites(), liveTvDao.favoritePool(), variantPrefs())
+        ChannelGrouping.markTwins(favoriteGroups(sortedFavorites(), liveTvDao.favoritePool(), variantPrefs()), providerLabels(_providers.value))
 
     fun observeFavoriteGroups(): Flow<List<ChannelGroup>> =
         combine(
@@ -588,8 +604,9 @@ class XtreamRepository(
             liveTvDao.observeFavoritePool(),
             observeVariantPrefs(),
             observeFavoriteOrder(),
-        ) { favorites, pool, prefs, order ->
-            favoriteGroups(FavoriteOrder.sort(favorites, order) { it.streamId }, pool, prefs)
+            observeProviderLabels(),
+        ) { favorites, pool, prefs, order, labels ->
+            ChannelGrouping.markTwins(favoriteGroups(FavoriteOrder.sort(favorites, order) { it.streamId }, pool, prefs), labels)
         }
 
     private fun observeFavoriteOrder(): Flow<List<Int>> =
@@ -833,20 +850,20 @@ class XtreamRepository(
         val slot = session.slot
         return try {
             val categoriesDto = api.getVodCategories(creds.username, creds.password)
-            val itemsDto = api.getVodStreams(creds.username, creds.password)
-
+            MemoryGuard.makeRoom("Filmkatalog")
+            val texts = SharedTexts()
             val categories = categoriesDto.map {
                 VodCategoryEntity(categoryId = ProviderIds.text(slot, it.categoryId), categoryName = it.categoryName)
             }
-            val items = itemsDto.mapNotNull { dto ->
-                val categoryId = dto.categoryId ?: return@mapNotNull null
-                val id = ProviderIds.id(slot, dto.streamId) ?: return@mapNotNull null
+            val items = api.getVodStreams(creds.username, creds.password).mapJsonList(XtreamVodStreamDto.serializer()) { dto ->
+                val categoryId = dto.categoryId ?: return@mapJsonList null
+                val id = ProviderIds.id(slot, dto.streamId) ?: return@mapJsonList null
                 VodItemEntity(
                     streamId = id,
                     name = dto.name,
-                    categoryId = ProviderIds.text(slot, categoryId),
+                    categoryId = texts.of(ProviderIds.text(slot, categoryId)),
                     streamIcon = dto.streamIcon,
-                    containerExtension = dto.containerExtension,
+                    containerExtension = dto.containerExtension?.let(texts::of),
                     rating = dto.rating,
                     addedAt = dto.added.toEpochMillisOrNull(),
                 )
@@ -991,18 +1008,18 @@ class XtreamRepository(
         val slot = session.slot
         return try {
             val categoriesDto = api.getSeriesCategories(creds.username, creds.password)
-            val seriesDto = api.getSeries(creds.username, creds.password)
-
+            MemoryGuard.makeRoom("Serienkatalog")
+            val texts = SharedTexts()
             val categories = categoriesDto.map {
                 SeriesCategoryEntity(categoryId = ProviderIds.text(slot, it.categoryId), categoryName = it.categoryName)
             }
-            val series = seriesDto.mapNotNull { dto ->
-                val categoryId = dto.categoryId ?: return@mapNotNull null
-                val id = ProviderIds.id(slot, dto.seriesId) ?: return@mapNotNull null
+            val series = api.getSeries(creds.username, creds.password).mapJsonList(XtreamSeriesDto.serializer()) { dto ->
+                val categoryId = dto.categoryId ?: return@mapJsonList null
+                val id = ProviderIds.id(slot, dto.seriesId) ?: return@mapJsonList null
                 SeriesEntity(
                     seriesId = id,
                     name = dto.name,
-                    categoryId = ProviderIds.text(slot, categoryId),
+                    categoryId = texts.of(ProviderIds.text(slot, categoryId)),
                     cover = dto.cover,
                     plot = usablePlot(dto.plot),
                     rating = dto.rating,
@@ -1152,15 +1169,15 @@ class XtreamRepository(
      * (derselbe Sender in mehreren Länderkategorien), gewinnt einer aus den Favoriten-Kategorien.
      */
     private suspend fun programChannels(epgChannelIds: List<String>): Map<String, ProgramChannel> {
-        val hidden = hiddenChannelKeys()
+        val visibility = channelVisibility()
         // In Blöcken: ältere SQLite-Versionen (Fire OS) erlauben höchstens 999 Parameter.
         val channels = epgChannelIds.chunked(500)
             .flatMap { liveTvDao.channelsWithEpgIds(it) }
-            .filterNot { ListPrefEntity.categoryKey(it.categoryId) in hidden }
+            .filter { visibility.showsCategory(it.categoryId) }
         val favoriteCategories = liveTvDao.favoriteChannels().mapTo(HashSet()) { it.categoryId }
         val result = HashMap<String, ProgramChannel>()
         ChannelGrouping.group(channels, variantPrefs())
-            .filterNot { ListPrefEntity.channelKey(it.key) in hidden }
+            .filter(visibility::shows)
             .forEach { group ->
                 val preferred = group.variants.any { it.categoryId in favoriteCategories }
                 val shown = ProgramChannel(group.best.copy(name = group.displayName), preferred)
@@ -1180,7 +1197,7 @@ class XtreamRepository(
      * Länder-/Qualitätskategorien vorkommen - Hermes bevorzugt Favoriten und deren Kategorien.
      */
     suspend fun voiceChannels(): List<VoiceChannel> {
-        val hidden = hiddenChannelKeys()
+        val visibility = channelVisibility()
         val prefs = variantPrefs()
         val categories = liveTvDao.categories().associate { it.categoryId to it.categoryName }
         val favorites = sortedFavorites()
@@ -1188,11 +1205,11 @@ class XtreamRepository(
         val favoriteOrder = favorites.withIndex().associate { (index, channel) -> channel.streamId to index + 1 }
         val archive = archiveIndex()
         return liveTvDao.allChannels()
-            .filterNot { ListPrefEntity.categoryKey(it.categoryId) in hidden }
+            .filter { visibility.showsCategory(it.categoryId) }
             .groupBy { it.categoryId }
             .flatMap { (categoryId, members) ->
                 ChannelGrouping.group(members, prefs)
-                    .filterNot { ListPrefEntity.channelKey(it.key) in hidden }
+                    .filter(visibility::shows)
                     .map { group ->
                         val best = group.best
                         val archiveSource = group.variants.firstOrNull { it.hasArchive }
@@ -1212,16 +1229,19 @@ class XtreamRepository(
             }
     }
 
-    /** Das vorgeladene Programm ohne Beschreibungen, ab [from] - nach EPG-Kennung und Beginn sortiert. */
-    suspend fun epgExportRows(from: Long): List<EpgExportRow> = epgDao.exportRows(from)
+    /** Das vorgeladene Programm von [ids] ohne Beschreibungen, ab [from] - nach EPG-Kennung und Beginn sortiert. */
+    suspend fun epgExportRows(ids: List<String>, from: Long): List<EpgExportRow> = epgDao.exportRows(ids, from)
 
     /**
      * Ein Treffer pro Sender (beste bzw. gewählte Variante), benannt ohne Qualitätszusatz. Wie bei
      * Filmen und Serien zählen die einzelnen Wörter, nicht ihre Reihenfolge (siehe [CatalogSearch]).
+     * Von Hand Ausgeblendetes ist hier zu finden, Trennzeilen nicht.
      */
     suspend fun searchChannels(query: String): List<LiveChannelEntity> {
         val sql = catalogSearch("live_channels", query, CHANNEL_SEARCH_SCAN) ?: return emptyList()
+        val visibility = ChannelVisibility(hiddenKeys = emptySet(), hideSeparators = hideSeparators.first())
         return ChannelGrouping.group(liveTvDao.search(sql), variantPrefs())
+            .filter(visibility::shows)
             .map { it.best.copy(name = it.displayName) }
             .take(25)
     }

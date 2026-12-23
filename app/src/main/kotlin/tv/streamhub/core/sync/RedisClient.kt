@@ -1,7 +1,9 @@
 package tv.streamhub.core.sync
 
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.Closeable
+import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -22,7 +24,7 @@ class RedisClient(host: String, port: Int, timeoutMs: Int = TIMEOUT_MS) : Closea
         connect(InetSocketAddress(host, port), timeoutMs)
     }
     private val input = BufferedInputStream(socket.getInputStream())
-    private val output = socket.getOutputStream()
+    private val output = BufferedOutputStream(socket.getOutputStream())
 
     /** Alle Felder eines Hashes; leere Map, wenn es den Schlüssel (noch) nicht gibt. */
     fun hgetAll(key: String): Map<String, String> {
@@ -98,6 +100,21 @@ class RedisClient(host: String, port: Int, timeoutMs: Int = TIMEOUT_MS) : Closea
         readReply()
     }
 
+    /** Wie oben, nur kommt der Wert aus einer Datei - er geht stückweise hinaus und liegt nie ganz im Speicher. */
+    fun set(key: String, value: File) {
+        val length = value.length()
+        writeHeader('*', 3)
+        writeArgument("SET")
+        writeArgument(key)
+        writeHeader('$', length)
+        val sent = value.inputStream().use { it.copyTo(output) }
+        // Der Server wartet auf genau so viele Bytes wie angekündigt.
+        if (sent != length) throw IOException("Datei änderte sich beim Senden ($sent statt $length Bytes)")
+        output.write(LINE_END)
+        output.flush()
+        readReply()
+    }
+
     /** Element hinten an eine Liste hängen (legt sie bei Bedarf an). */
     fun rpush(key: String, value: String) {
         send("RPUSH", key, value)
@@ -133,15 +150,22 @@ class RedisClient(host: String, port: Int, timeoutMs: Int = TIMEOUT_MS) : Closea
     }
 
     private fun send(vararg args: String) {
-        val request = StringBuilder()
-        request.append('*').append(args.size).append("\r\n")
-        for (arg in args) {
-            // Längenangabe in BYTES, nicht in Zeichen - Umlaute in Titeln zählen doppelt.
-            request.append('$').append(arg.toByteArray(Charsets.UTF_8).size).append("\r\n")
-            request.append(arg).append("\r\n")
-        }
-        output.write(request.toString().toByteArray(Charsets.UTF_8))
+        writeHeader('*', args.size.toLong())
+        args.forEach(::writeArgument)
         output.flush()
+    }
+
+    private fun writeArgument(value: String) {
+        // Längenangabe in BYTES, nicht in Zeichen - Umlaute in Titeln zählen doppelt.
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        writeHeader('$', bytes.size.toLong())
+        output.write(bytes)
+        output.write(LINE_END)
+    }
+
+    private fun writeHeader(type: Char, count: Long) {
+        output.write("$type$count".toByteArray(Charsets.US_ASCII))
+        output.write(LINE_END)
     }
 
     private fun readReply(): Any? {
@@ -196,6 +220,7 @@ class RedisClient(host: String, port: Int, timeoutMs: Int = TIMEOUT_MS) : Closea
     companion object {
         private const val CR = '\r'.code
         private const val LF = '\n'.code
+        private val LINE_END = byteArrayOf(CR.toByte(), LF.toByte())
         private const val HSET_CHUNK = 100
         const val TIMEOUT_MS = 4000
         const val DEFAULT_PORT = 6379

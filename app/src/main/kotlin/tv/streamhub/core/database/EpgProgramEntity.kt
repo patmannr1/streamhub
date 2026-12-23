@@ -38,9 +38,9 @@ data class EpgExportRow(
 interface EpgDao {
     @Query(
         "SELECT epgChannelId, startMillis, endMillis, title, subtitle FROM epg_programs " +
-            "WHERE endMillis > :from ORDER BY epgChannelId, startMillis",
+            "WHERE epgChannelId IN (:ids) AND endMillis > :from ORDER BY epgChannelId, startMillis",
     )
-    suspend fun exportRows(from: Long): List<EpgExportRow>
+    suspend fun exportRows(ids: List<String>, from: Long): List<EpgExportRow>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(programs: List<EpgProgramEntity>)

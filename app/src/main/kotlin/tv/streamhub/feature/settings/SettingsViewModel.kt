@@ -72,6 +72,14 @@ class SettingsViewModel(
         viewModelScope.launch { appSettingsStore.setShowChannelNumbers(show) }
     }
 
+    fun setAutostart(enabled: Boolean) {
+        viewModelScope.launch { appSettingsStore.setAutostart(enabled) }
+    }
+
+    fun setHideSeparators(hide: Boolean) {
+        viewModelScope.launch { appSettingsStore.setHideSeparators(hide) }
+    }
+
     fun setStartWithLastChannel(enabled: Boolean) {
         viewModelScope.launch { appSettingsStore.setStartWithLastChannel(enabled) }
     }
@@ -153,11 +161,11 @@ class SettingsViewModel(
         }
     }
 
-    fun setAddress(address: String) {
-        viewModelScope.launch { settingsStore.setAddress(address) }
-    }
-
-    fun syncNow() {
-        viewModelScope.launch { syncRepository.syncNow() }
+    /** [newAddress] = vorher diese Serveradresse speichern - der Abgleich läuft dann schon mit ihr. */
+    fun syncNow(newAddress: String? = null) {
+        viewModelScope.launch {
+            newAddress?.let { settingsStore.setAddress(it) }
+            syncRepository.syncNow()
+        }
     }
 }

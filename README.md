@@ -23,7 +23,13 @@ Jede Quelle ist freiwillig; die App zeigt nur die Bereiche, für die etwas einge
    Fernseher selbst, gibt es nur, solange der Code zu sehen ist, und verlässt das Heimnetz nicht;
    innerhalb des WLANs ist sie unverschlüsselt (http).
 
-Updates bietet die App beim Start an, oder in den Einstellungen über „Nach Update suchen“.
+Updates bietet die App beim Start an, oder in den Einstellungen unter
+„Hilfe und Info“ über „Nach Update suchen“.
+
+Mit dem Schalter **Autostart** (Einstellungen → Allgemein, ab Werk aus) öffnet sich StreamHub, sobald das Gerät
+aufwacht oder neu startet. Ab Android 10 verlangt das System dafür die Erlaubnis „Über anderen Apps
+einblenden“; StreamHub öffnet die passende Seite. Fehlt sie auf dem Gerät, geht es per ADB:
+`adb shell appops set tv.streamhub.app SYSTEM_ALERT_WINDOW allow`
 
 ## Selbst bauen
 

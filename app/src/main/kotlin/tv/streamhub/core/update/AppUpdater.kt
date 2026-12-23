@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
+import tv.streamhub.core.autostart.Autostart
 import tv.streamhub.core.sync.RedisClient
 import tv.streamhub.core.sync.SyncSettingsStore
 import kotlinx.coroutines.Dispatchers
@@ -266,7 +267,8 @@ class UpdateStatusReceiver : BroadcastReceiver() {
  */
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        // Von außen eingespielt, während eine andere App spielt: nicht dazwischenplatzen.
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED || Autostart.isPlaying(context)) return
         runCatching {
             context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }

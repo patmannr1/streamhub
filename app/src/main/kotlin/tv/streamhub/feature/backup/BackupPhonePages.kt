@@ -131,7 +131,7 @@ class BackupPhonePages(
         title = "Sicherung ist fertig",
         body = """<a class="knopf gold" href="$base/$name" download="$name">Datei speichern</a>""" +
             "<p>Sie liegt danach meist im Ordner „Downloads“ auf dem Handy. Lass die Seite am Fernseher offen, bis sie gespeichert ist.</p>" +
-            "<p>Auf dem anderen Gerät: StreamHub öffnen, „Sicherung einspielen“ wählen (bei der Einrichtung oder unter „Sichern und übertragen“ in den Einstellungen) " +
+            "<p>Auf dem anderen Gerät: StreamHub öffnen, „Sicherung einspielen“ wählen (bei der Einrichtung oder in den Einstellungen unter „Geräte und Sicherung“) " +
             "und den Code dort mit dem Handy scannen.</p>",
     )
 

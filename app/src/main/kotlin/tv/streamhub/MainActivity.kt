@@ -42,6 +42,7 @@ import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import tv.streamhub.R
 import tv.streamhub.core.apps.InstalledApps
+import tv.streamhub.core.autostart.Autostart
 import tv.streamhub.core.backup.BackupManager
 import tv.streamhub.core.database.LiveChannelEntity
 import tv.streamhub.core.database.MediaFavoriteEntity
@@ -157,6 +158,7 @@ import tv.streamhub.core.sync.SyncRepository
 import tv.streamhub.core.sync.SyncSettingsStore
 import tv.streamhub.feature.search.SearchViewModel
 import tv.streamhub.feature.settings.SettingsScreen
+import tv.streamhub.feature.settings.SettingsSpot
 import tv.streamhub.feature.sport.SportScreen
 import tv.streamhub.feature.sport.SportViewModel
 import tv.streamhub.core.sport.SportRepository
@@ -187,6 +189,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -201,6 +204,8 @@ class MainActivity : ComponentActivity() {
     /** Letzter Tastendruck (elapsedRealtime) - der Bildschirmschoner startet nach einer Weile ohne. */
     private val lastInput = MutableStateFlow(SystemClock.elapsedRealtime())
     private val screensaverVisible = MutableStateFlow(false)
+    /** StreamHub lief schon und wurde vom Autostart nach vorn geholt (Kaltstart: siehe die Anmeldung in AppRoot). */
+    private val autostarted = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** Die Taste, die den Bildschirmschoner beendet hat - ihr Loslassen darf nichts mehr auslösen. */
     private var swallowKeyUp: Int? = null
 
@@ -243,6 +248,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         (application as StreamHubApplication).remoteControl.submit(intent.data)
+        Autostart.reasonOf(intent)?.let { reason ->
+            EventLog.log("autostart", "$reason: StreamHub lief noch")
+            // Wer das Gerät einschaltet, will nicht den Bildschirmschoner von vorhin sehen.
+            lastInput.value = SystemClock.elapsedRealtime()
+            screensaverVisible.value = false
+            autostarted.tryEmit(Unit)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -250,7 +262,10 @@ class MainActivity : ComponentActivity() {
         val app = application as StreamHubApplication
         // Kaltstart durch einen Sprachbefehl: der Befehl wartet, bis die App angemeldet ist. Nicht bei
         // einer Wiederherstellung - sonst liefe derselbe Befehl ein zweites Mal.
-        if (savedInstanceState == null) app.remoteControl.submit(intent?.data)
+        if (savedInstanceState == null) {
+            app.remoteControl.submit(intent?.data)
+            Autostart.reasonOf(intent)?.let { EventLog.log("autostart", "$it: StreamHub neu gestartet") }
+        }
 
         setContent {
             StreamHubTheme {
@@ -289,6 +304,7 @@ class MainActivity : ComponentActivity() {
                             displayModes = displayModes,
                             lastInput = lastInput,
                             screensaverVisible = screensaverVisible,
+                            autostarted = autostarted,
                         )
                     }
                 }
@@ -406,8 +422,11 @@ private fun AppRoot(
     displayModes: DisplayModeSwitcher,
     lastInput: StateFlow<Long>,
     screensaverVisible: MutableStateFlow<Boolean>,
+    autostarted: SharedFlow<Unit>,
 ) {
     var screen by remember { mutableStateOf<Screen>(Screen.Setup) }
+    // Knopf in den Einstellungen, von dem aus gerade eine Unterseite offen ist (null = keine).
+    var settingsSpot by remember { mutableStateOf<SettingsSpot?>(null) }
     // Live-Sender, der nach Zurück klein in Senderübersicht bzw. Programmführer weiterläuft.
     var miniPlayer by remember { mutableStateOf<Screen.Player?>(null) }
     val miniPlayerSlot = LocalMiniPlayerSlot.current
@@ -423,6 +442,7 @@ private fun AppRoot(
     LaunchedEffect(inPlayer, appSettings.matchFrameRate) {
         if (!inPlayer || !appSettings.matchFrameRate) displayModes.reset()
     }
+    val refusedHz by displayModes.refusedRate.collectAsState()
     // Für "zurück zum vorherigen Sender" im Player: der gerade laufende und der davor. Gezählt
     // werden Sender, nicht Qualitätsvarianten - ein Variantenwechsel ist kein Senderwechsel.
     var currentLiveChannel by remember { mutableStateOf<LiveChannelEntity?>(null) }
@@ -567,7 +587,11 @@ private fun AppRoot(
                     // Neue Sender brauchen Programm (auch aus der zweiten Quelle).
                     if (added) EpgImportWorker.runMissingNow(context) else EpgImportWorker.runNow(context)
                 },
-                onFailure = { e -> channelReloadStatus = "Senderliste nicht geladen: ${e.message ?: e.javaClass.simpleName}" },
+                onFailure = { e ->
+                    channelReloadStatus = "Senderliste nicht geladen: ${e.message ?: e.javaClass.simpleName}"
+                    // Gleich noch einmal im Hintergrund versuchen - der holt fehlende Sender mit.
+                    EpgImportWorker.runSoonIfStale(context)
+                },
             )
             channelReloadRunning = false
         }
@@ -603,6 +627,27 @@ private fun AppRoot(
         }
     }
 
+    /**
+     * Der zuletzt gesehene Sender, wenn StreamHub damit starten soll - Zurück führt dann zur Startseite.
+     * null, wenn das nicht gewünscht ist, es keinen gibt (frisch eingerichtet) oder er im Katalog fehlt.
+     * Hat ein Sprachbefehl die App gestartet, bestimmt der, was läuft.
+     */
+    suspend fun startChannel(): Screen.Player? {
+        if (!appSettingsStore.settings.first().startWithLastChannel || remoteControl.hasPending) return null
+        val channel = watchHistoryRepository.getLastChannel()
+            ?.contentKey?.removePrefix("live_")?.toIntOrNull()
+            ?.let { repository.channel(it) } ?: return null
+        val url = repository.buildStreamUrl(channel.streamId) ?: return null
+        return Screen.Player(streamUrl = url, target = liveWatchTarget(channel, url), resumePositionMs = 0L, returnTo = Screen.Home)
+    }
+    // Autostart, während StreamHub noch lief: genauso beginnen wie beim Öffnen. Stand dort schon
+    // etwas im Player, geht es damit weiter.
+    LaunchedEffect(Unit) {
+        autostarted.collect {
+            if (screen !is Screen.Player && screen !is Screen.Setup && screen !is Screen.AddSource) startChannel()?.let { screen = it }
+        }
+    }
+
     // storedProviders liefert beim ersten Composable-Frame immer erst null (Platzhalter),
     // bevor der eigentliche Wert asynchron aus dem DataStore geladen ist - deshalb hier auf
     // jede Änderung reagieren statt nur einmalig zu prüfen, sonst wird der echte Wert verpasst.
@@ -616,8 +661,13 @@ private fun AppRoot(
             repository.refreshAccountInfo()
             accountInfo = repository.accountInfo
         }
-        // Programmdaten älter als einen Tag (oder noch nie geladen): gleich nach dem Start holen.
-        EpgImportWorker.runSoonIfStale(context)
+        // Frisch eingerichtet: Sender und Programm sofort holen. Sonst nur, was älter als einen Tag ist,
+        // und erst, wenn die Startseite steht.
+        when {
+            repository.channelCount() == 0 -> reloadChannels(added = true)
+            repository.epgProgramCount() == 0 -> EpgImportWorker.runMissingNow(context)
+            else -> EpgImportWorker.runSoonIfStale(context)
+        }
         // Senderliste und Programm für Hermes bereitlegen, sobald die Startseite steht (ändert sich
         // nichts, kostet das nur einen Vergleich).
         coroutineScope.launch {
@@ -625,27 +675,7 @@ private fun AppRoot(
             remoteControl.exportIfNeeded()
         }
         if (screen is Screen.Setup) {
-            // Auf Wunsch gleich mit dem zuletzt gesehenen Sender starten - Zurück führt dann zur
-            // Startseite. Gibt es keinen (frisch eingerichtet) oder fehlt er im Katalog: Startseite.
-            // Hat ein Sprachbefehl die App gestartet, bestimmt der, was läuft.
-            val lastChannel = if (appSettingsStore.settings.first().startWithLastChannel && !remoteControl.hasPending) {
-                watchHistoryRepository.getLastChannel()
-                    ?.contentKey?.removePrefix("live_")?.toIntOrNull()
-                    ?.let { repository.channel(it) }
-            } else {
-                null
-            }
-            val url = lastChannel?.let { repository.buildStreamUrl(it.streamId) }
-            screen = if (lastChannel != null && url != null) {
-                Screen.Player(
-                    streamUrl = url,
-                    target = liveWatchTarget(lastChannel, url),
-                    resumePositionMs = 0L,
-                    returnTo = Screen.Home,
-                )
-            } else {
-                Screen.Home
-            }
+            screen = startChannel() ?: Screen.Home
         }
     }
 
@@ -1340,14 +1370,14 @@ private fun AppRoot(
                     if (favorites.isEmpty()) {
                         Screen.LiveTv
                     } else {
-                        Screen.EpgGuide(FAVORITES_CATEGORY_ID, favorites.map { it.best.copy(name = it.displayName) })
+                        Screen.EpgGuide(FAVORITES_CATEGORY_ID, favorites.map { it.best.copy(name = it.label) })
                     }
                 }
                 OpenTarget.MOVIES -> Screen.Vod
                 OpenTarget.SERIES -> Screen.SeriesList
                 OpenTarget.MY_MEDIA -> Screen.MyMedia
                 OpenTarget.SEARCH -> Screen.Search(returnTo = remoteReturnTarget())
-                OpenTarget.SETTINGS -> Screen.Settings
+                OpenTarget.SETTINGS -> Screen.Settings.also { settingsSpot = null }
             }
             RemoteResult(true, "Ich zeige ${command.target.label}.")
         }
@@ -1813,9 +1843,10 @@ private fun AppRoot(
                 sleep = SleepControl(sleepTimer, sleepSecondsLeft, onSet = { sleepTimer = it }, onItemEnded = ::stopForSleep),
                 introProvider = introProvider,
                 onSubtitleLook = { look -> coroutineScope.launch { appSettingsStore.setSubtitleLook(look) } },
+                refusedHz = refusedHz.takeIf { appSettings.matchFrameRate },
                 onFrameRate = { fps ->
                     frameRates.put(current.target, fps)
-                    if (appSettings.matchFrameRate) displayModes.matchFrameRate(fps)
+                    if (appSettings.matchFrameRate && displayModes.matchFrameRate(fps)) coroutineScope.launch { displayModes.verifySwitch() }
                 },
                 // Bildrate schon bekannt (dieser Sender/Film lief hier schon einmal): gleich umschalten
                 // und erst verbinden, wenn HDMI wieder steht - ExoPlayer liest die Fähigkeiten des
@@ -1833,6 +1864,7 @@ private fun AppRoot(
                                 frameRates.put(current.target, fps)
                             }
                     if (appSettings.matchFrameRate && known != null && displayModes.matchFrameRate(known)) {
+                        coroutineScope.launch { displayModes.verifySwitch() }
                         delay(HDMI_SETTLE_MS)
                     }
                 },
@@ -1906,6 +1938,8 @@ private fun AppRoot(
             val epgState by epgImporter.state.collectAsState()
             SettingsScreen(
                 viewModel = viewModel,
+                spot = settingsSpot,
+                onLeave = { settingsSpot = it },
                 updateStatus = updateStatus,
                 onCheckForUpdates = ::checkForUpdates,
                 epgState = epgState,
@@ -2065,7 +2099,11 @@ private fun AppRoot(
                 onTakeOver = { elsewhere?.first?.let(::takeOver) },
                 onNavigateSection = ::onNavigateSection,
                 onSearch = ::onOpenSearch,
-                onOpenSettings = { screen = Screen.Settings },
+                onOpenSettings = {
+                    // Nach der Deko-Vorschau zurück zu ihrem Knopf, sonst beginnen die Einstellungen oben.
+                    if (homePreview == null) settingsSpot = null
+                    screen = Screen.Settings
+                },
                 onPlayChannel = { channel ->
                     repository.buildStreamUrl(channel.streamId)?.let { url ->
                         screen = Screen.Player(
@@ -2135,7 +2173,7 @@ private fun AppRoot(
                     val categoryId = viewModel.selectedCategoryId.value
                     if (categoryId != null) {
                         // Eine Zeile pro Sender - die beste Variante, benannt ohne Qualitätszusatz.
-                        val channels = viewModel.channelGroups.value.map { it.best.copy(name = it.displayName) }
+                        val channels = viewModel.channelGroups.value.map { it.best.copy(name = it.label) }
                         screen = Screen.EpgGuide(categoryId, channels)
                     }
                 },
