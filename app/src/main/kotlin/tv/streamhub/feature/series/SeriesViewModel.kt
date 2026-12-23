@@ -74,7 +74,7 @@ class SeriesViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val seriesWatch: StateFlow<SeriesWatchIndex?> =
-        combine(watchHistory.observeWatchProgress(), seriesUpdates.knownEpisodes) { progress, known -> SeriesWatchIndex.build(progress, known) }
+        combine(watchHistory.observeWatchProgress(), seriesUpdates.episodeCounts, SeriesWatchIndex::build)
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Eingefroren wie bei den Filmen (siehe VodViewModel.filterProgress). */

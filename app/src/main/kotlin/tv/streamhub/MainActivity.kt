@@ -541,8 +541,8 @@ private fun AppRoot(
     // soweit ihre Folgen bekannt sind (Lieblingsserien und jede hier geöffnete Serie).
     val watchProgressFlow = remember { watchHistoryRepository.observeWatchProgress() }
     val watchProgress by watchProgressFlow.collectAsState(initial = emptyMap())
-    val knownEpisodes by seriesUpdates.knownEpisodes.collectAsState()
-    val seriesWatch = remember(watchProgress, knownEpisodes) { SeriesWatchIndex.build(watchProgress, knownEpisodes) }
+    val episodeCounts by seriesUpdates.episodeCounts.collectAsState()
+    val seriesWatch = remember(watchProgress, episodeCounts) { SeriesWatchIndex.build(watchProgress, episodeCounts) }
     val reminderKeys = remember(reminders) { reminders.mapTo(HashSet()) { it.key } }
     // Vormerken aus Programmraster und Programmsuche - überall gleich.
     fun toggleReminder(channel: LiveChannelEntity, program: NowPlayingInfo) {
@@ -784,19 +784,26 @@ private fun AppRoot(
 
     /**
      * Folge aus "Weiterschauen": die Serie dazu suchen (im Verlauf steht nur ihr Name) und die
-     * Warteschlange bauen. Zuordnung nach ID, sonst nach Staffel/Folge - der Anbieter vergibt beim
-     * Neueinstellen neue IDs. null = nicht gefunden, dann ohne Warteschlange.
+     * Warteschlange bauen. Zuordnung nach ID - so geht es in der Fassung weiter, in der man war -, sonst
+     * nach Staffel/Folge: der Anbieter vergibt beim Neueinstellen neue IDs. null = nicht gefunden, dann
+     * ohne Warteschlange.
      */
     suspend fun seriesQueueFor(target: WatchTarget): Pair<List<QueueItem>, Int>? {
         val titleKey = watchTitleKey(target.contentKey, target.title, target.subtitle)
-        for (series in repository.seriesNamed(target.title, ProviderIds.slotOfKey(target.contentKey) ?: ProviderIds.FIRST_SLOT)) {
+        val episodeId = target.contentKey.removePrefix("episode_")
+        val named = repository.seriesNamed(target.title, ProviderIds.slotOfKey(target.contentKey) ?: ProviderIds.FIRST_SLOT)
+        var sameEpisode: Pair<List<QueueItem>, Int>? = null
+        for (series in named.sortedByDescending { seriesUpdates.knowsEpisode(it.seriesId, episodeId) }) {
             val detail = repository.fetchSeriesDetail(series.seriesId) ?: continue
             val queue = episodeQueue(series, detail)
-            val index = queue.indexOfFirst { it.target.contentKey == target.contentKey }.takeIf { it >= 0 }
-                ?: queue.indexOfFirst { titleKey != null && watchTitleKey(it.target.contentKey, it.target.title, it.target.subtitle) == titleKey }
+            val index = queue.indexOfFirst { it.target.contentKey == target.contentKey }
             if (index >= 0) return queue to index
+            if (sameEpisode == null && titleKey != null) {
+                sameEpisode = queue.indexOfFirst { watchTitleKey(it.target.contentKey, it.target.title, it.target.subtitle) == titleKey }
+                    .takeIf { it >= 0 }?.let { queue to it }
+            }
         }
-        return null
+        return sameEpisode
     }
 
     /** Aus "Weiterschauen" an der alten Stelle weiterspielen. */
@@ -1009,30 +1016,32 @@ private fun AppRoot(
     /**
      * Startseite "Neue Folgen": die erste neue Folge einer Lieblingsserie abspielen, mit der ganzen
      * Serie als Warteschlange (danach "Nächste Folge" wie gewohnt). Der Hinweis gilt damit als
-     * gesehen - wie beim Öffnen der Serie. Findet sich die Folge nicht, öffnet sich die Serie.
+     * gesehen - wie beim Öffnen der Serie. Bei mehreren Fassungen in der, die hier zuletzt lief, sonst in
+     * der ersten, die die Folge hat. Findet sich die Folge nicht, öffnet sich die Serie.
      */
     fun playNewEpisode(favorite: MediaFavoriteEntity) {
         coroutineScope.launch {
             val seriesId = favorite.refId.toIntOrNull() ?: return@launch
-            val series = repository.seriesById(seriesId) ?: return@launch
-            val detail = repository.fetchSeriesDetail(seriesId)
-            val episode = detail?.let { seriesUpdates.firstNewEpisode(seriesId, it) }
-            val queue = detail?.let { episodeQueue(series, it) }.orEmpty()
-            val index = episode?.let { ep -> queue.indexOfFirst { it.target.contentKey == "episode_${ep.episodeId}" } } ?: -1
-            if (detail == null || index < 0) {
-                screen = Screen.SeriesDetail(series, returnTo = Screen.Home)
+            val favored = repository.seriesById(seriesId) ?: return@launch
+            val versions = repository.seriesVersions(favored).items
+            for (series in (listOfNotNull(seriesUpdates.chosenVersion(versions), favored) + versions).distinctBy { it.seriesId }) {
+                val detail = repository.fetchSeriesDetail(series.seriesId) ?: continue
+                val episode = seriesUpdates.firstNewEpisode(series.seriesId, detail) ?: continue
+                val queue = episodeQueue(series, detail)
+                val index = queue.indexOfFirst { it.target.contentKey == "episode_${episode.episodeId}" }
+                val item = queue.getOrNull(index) ?: continue
+                seriesUpdates.openSeries(series.seriesId, detail, versions.map { it.seriesId })
+                screen = Screen.Player(
+                    streamUrl = item.streamUrl,
+                    target = item.target,
+                    resumePositionMs = watchHistoryRepository.resumePosition(item.target),
+                    returnTo = Screen.Home,
+                    queue = queue,
+                    queueIndex = index,
+                )
                 return@launch
             }
-            seriesUpdates.openSeries(seriesId, detail)
-            val item = queue[index]
-            screen = Screen.Player(
-                streamUrl = item.streamUrl,
-                target = item.target,
-                resumePositionMs = watchHistoryRepository.resumePosition(item.target.contentKey),
-                returnTo = Screen.Home,
-                queue = queue,
-                queueIndex = index,
-            )
+            screen = Screen.SeriesDetail(favored, returnTo = Screen.Home)
         }
     }
 
@@ -1287,12 +1296,15 @@ private fun AppRoot(
                 RemoteResult(true, spokenEpisode(series.name, target.seasonNumber, target.episodeNumber, target.name, resumeMs))
             }
             best.xtream != null -> {
-                val series = best.xtream
+                // In der Fassung, die hier zuletzt lief.
+                val series = seriesUpdates.chosenVersion(repository.seriesVersions(best.xtream).items) ?: best.xtream
                 val detail = repository.fetchSeriesDetail(series.seriesId)
                     ?: return RemoteResult(false, "Die Folgen von ${spokenTitle(series.name)} kann ich gerade nicht laden.")
                 val episodes = detail.episodesBySeason.toSortedMap().values.flatMap { season -> season.sortedBy { it.episodeNum } }
                 if (episodes.isEmpty()) return RemoteResult(false, "Zu ${spokenTitle(series.name)} finde ich keine Folgen.")
-                val history = episodes.associateWith { watchHistoryRepository.entry("episode_${it.episodeId}") }
+                val queue = episodeQueue(series, detail)
+                val states = watchHistoryRepository.states(queue.map { it.target })
+                val history = episodes.associateWith { states["episode_${it.episodeId}"] }
                 val (target, missing) = pick(
                     episodes,
                     seasonOf = { it.season },
@@ -1301,25 +1313,9 @@ private fun AppRoot(
                     started = { ep -> (history[ep]?.positionMs ?: 0L) > 0 },
                 )
                 if (target == null) return RemoteResult(false, "${spokenTitle(series.name)}: ${missing ?: "keine passende Folge"}")
-                val queue = episodes.mapNotNull { ep ->
-                    repository.buildEpisodeStreamUrl(ep.episodeId, ep.containerExtension)?.let { url ->
-                        QueueItem(
-                            streamUrl = url,
-                            target = WatchTarget(
-                                contentKey = "episode_${ep.episodeId}",
-                                sourceType = "SERIES_EPISODE",
-                                title = series.name,
-                                imageUrl = series.cover,
-                                resumeStreamUrl = url,
-                                backdropUrl = detail.backdropUrl,
-                                subtitle = "Staffel ${ep.season} · Folge ${ep.episodeNum} · " + cleanEpisodeTitle(series.name, ep.title),
-                            ),
-                        )
-                    }
-                }
                 val index = queue.indexOfFirst { it.target.contentKey == "episode_${target.episodeId}" }
                 val item = queue.getOrNull(index) ?: return RemoteResult(false, "StreamHub ist beim Anbieter nicht angemeldet.")
-                val resumeMs = watchHistoryRepository.resumePosition(item.target.contentKey)
+                val resumeMs = watchHistoryRepository.resumePosition(item.target)
                 screen = Screen.Player(
                     streamUrl = item.streamUrl,
                     target = item.target,
@@ -2339,14 +2335,15 @@ private fun AppRoot(
                 viewModel = viewModel,
                 watchProgress = watchProgress,
                 onSetEpisodesWatched = { episodes, watched ->
-                    setWatched("Die Folge ist nicht mehr im Katalog.") { watchMarks.episodes(current.series, episodes, watched) }
+                    setWatched("Die Folge ist nicht mehr im Katalog.") { watchMarks.episodes(viewModel.series.value, episodes, watched) }
                 },
                 onPlayEpisode = { episode ->
-                    val queue = viewModel.detail.value?.let { episodeQueue(current.series, it) }.orEmpty()
+                    viewModel.onPlayed()
+                    val queue = viewModel.detail.value?.let { episodeQueue(viewModel.series.value, it) }.orEmpty()
                     val index = queue.indexOfFirst { it.target.contentKey == "episode_${episode.episodeId}" }
                     queue.getOrNull(index)?.let { item ->
                         coroutineScope.launch {
-                            val resumeMs = watchHistoryRepository.resumePosition(item.target.contentKey)
+                            val resumeMs = watchHistoryRepository.resumePosition(item.target)
                             screen = Screen.Player(
                                 streamUrl = item.streamUrl,
                                 target = item.target,
@@ -2378,7 +2375,7 @@ private fun AppRoot(
                             screen = Screen.Player(
                                 streamUrl = item.streamUrl,
                                 target = item.target,
-                                resumePositionMs = watchHistoryRepository.resumePosition(item.target.contentKey),
+                                resumePositionMs = watchHistoryRepository.resumePosition(item.target),
                                 returnTo = Screen.Folders,
                                 queue = if (entry.kind == ShareKind.VIDEO) queue else emptyList(),
                                 queueIndex = index,

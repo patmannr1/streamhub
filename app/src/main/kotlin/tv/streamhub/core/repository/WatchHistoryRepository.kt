@@ -54,20 +54,44 @@ fun WatchHistoryEntity.isNextUp(): Boolean = durationMs == NEXT_UP_DURATION_MS &
 /** Angefangen und nicht praktisch zu Ende - gleiche 95-%-Grenze wie "Weiterschauen". */
 fun WatchHistoryEntity.isUnfinished(): Boolean = durationMs > 0 && positionMs > 0 && positionMs < durationMs * 0.95
 
-/** Bei Filmen der Titel ohne Qualitätsangabe - null bei allem anderen und ohne Jahr im Titel. */
-private fun WatchHistoryEntity.filmTitleKey(): String? = filmTitleKey(sourceType, title)
+/** Steht in "Weiterschauen": angefangen oder als nächste Folge vorgemerkt. */
+private fun WatchHistoryEntity.isOpen(): Boolean = isUnfinished() || isNextUp()
 
-private fun filmTitleKey(sourceType: String, title: String): String? =
-    if (sourceType == "VOD" && FilmVersions.hasYear(title)) vodTitleKey(title) else null
+/**
+ * Gleich für alle Fassungen: bei Filmen der Titel ohne Qualitätsangabe, bei Folgen Serie, Staffel und
+ * Folge - null bei allem anderen und ohne Jahr im Titel.
+ */
+private fun WatchHistoryEntity.versionKey(): String? = versionKey(sourceType, title, subtitle)
+
+private fun versionKey(sourceType: String, title: String, subtitle: String?): String? = when {
+    !FilmVersions.hasYear(title) -> null
+    sourceType == "VOD" -> vodTitleKey(title)
+    sourceType == "SERIES_EPISODE" -> episodeTitleKey(title, subtitle)
+    else -> null
+}
+
+/**
+ * contentKey → maßgeblicher Stand: der jüngste unter allen Fassungen. Eine nur vorgemerkte nächste Folge
+ * zählt nicht - die sagt nichts darüber, wie weit man in einer anderen Fassung schon war.
+ */
+internal fun currentStates(targets: List<WatchTarget>, history: List<WatchHistoryEntity>): Map<String, WatchHistoryEntity> {
+    val played = history.filter { !it.isNextUp() }
+    val own = played.associateBy { it.contentKey }
+    val versions = played.groupBy { it.versionKey() }
+    return targets.mapNotNull { target ->
+        val others = versionKey(target.sourceType, target.title, target.subtitle)?.let(versions::get).orEmpty()
+        (others + listOfNotNull(own[target.contentKey])).maxByOrNull { it.updatedAt }?.let { target.contentKey to it }
+    }.toMap()
+}
 
 /** [started] ist nach Zeit sortiert, die neueste zuerst. */
 internal fun currentVersions(started: List<WatchHistoryEntity>, finished: List<WatchHistoryEntity>): List<WatchHistoryEntity> {
     val finishedAt = HashMap<String, Long>()
-    for (entry in finished) entry.filmTitleKey()?.let { finishedAt[it] = maxOf(finishedAt[it] ?: 0L, entry.updatedAt) }
+    for (entry in finished) entry.versionKey()?.let { finishedAt[it] = maxOf(finishedAt[it] ?: 0L, entry.updatedAt) }
     val seen = HashSet<String>()
     return started.filter { entry ->
-        val film = entry.filmTitleKey() ?: return@filter true
-        seen.add(film) && (finishedAt[film] ?: 0L) <= entry.updatedAt
+        val key = entry.versionKey() ?: return@filter true
+        seen.add(key) && (finishedAt[key] ?: 0L) <= entry.updatedAt
     }
 }
 
@@ -87,21 +111,21 @@ class WatchHistoryRepository(
         )
     }
 
-    /** Wie [remove], bei einem Film samt seiner anderen angefangenen Fassungen - sonst rückte die nächste nach. */
+    /** Wie [remove], bei Filmen und Folgen samt der anderen angefangenen Fassungen - sonst rückte die nächste nach. */
     suspend fun forget(entry: WatchHistoryEntity) {
-        val film = entry.filmTitleKey()
-        if (film != null) dao.all().filter { it.contentKey != entry.contentKey && it.isUnfinished() && it.filmTitleKey() == film }.forEach { remove(it.contentKey) }
+        val key = entry.versionKey()
+        if (key != null) dao.all().filter { it.contentKey != entry.contentKey && it.isOpen() && it.versionKey() == key }.forEach { remove(it.contentKey) }
         remove(entry.contentKey)
     }
 
-    /** Ein Film steht nur einmal da, mit der zuletzt gesehenen Fassung - und gar nicht, wenn er in einer anderen zu Ende ist. */
+    /** Film und Folge stehen nur einmal da, mit der zuletzt gesehenen Fassung - und gar nicht, wenn sie in einer anderen zu Ende sind. */
     fun observeContinueWatching(): Flow<List<WatchHistoryEntity>> =
-        combine(dao.observeContinueWatching(), dao.observeRecentlyFinished(), ::currentVersions)
+        combine(dao.observeContinueWatching(), dao.observeRecentlyFinished(limit = 200), ::currentVersions)
 
     fun observeRecent(): Flow<List<WatchHistoryEntity>> = dao.observeRecent()
 
     fun observeRecentlyFinished(): Flow<List<WatchHistoryEntity>> =
-        dao.observeRecentlyFinished().map { list -> list.distinctBy { it.filmTitleKey() ?: it.contentKey } }
+        dao.observeRecentlyFinished().map { list -> list.distinctBy { it.versionKey() ?: it.contentKey } }
 
     fun observeRecentChannels(limit: Int = 8): Flow<List<WatchHistoryEntity>> = dao.observeRecentChannels(limit)
 
@@ -128,11 +152,14 @@ class WatchHistoryRepository(
 
     /**
      * Lokaler Fortsetzen-Punkt für Xtream-Filme/-Episoden (Emby führt seinen eigenen): 0, wenn nie
-     * angefangen oder praktisch zu Ende gesehen - gleiche 95-%-Grenze wie "Weiterschauen".
+     * angefangen oder praktisch zu Ende gesehen - gleiche 95-%-Grenze wie "Weiterschauen". Wer die
+     * Fassung wechselt, macht dort weiter, wo er in der anderen war.
      */
-    suspend fun resumePosition(contentKey: String): Long {
-        return dao.get(contentKey)?.takeIf { it.isUnfinished() }?.positionMs ?: 0L
-    }
+    suspend fun resumePosition(target: WatchTarget): Long =
+        states(listOf(target))[target.contentKey]?.takeIf { it.isUnfinished() }?.positionMs ?: 0L
+
+    /** Der Stand mehrerer Titel auf einmal, siehe [currentStates]. */
+    suspend fun states(targets: List<WatchTarget>): Map<String, WatchHistoryEntity> = currentStates(targets, dao.all())
 
     /**
      * Die zuletzt gesehene unter mehreren Fassungen eines Films - null, wenn keine angefangen oder die
@@ -155,11 +182,13 @@ class WatchHistoryRepository(
         if (targets.isEmpty()) return
         val now = System.currentTimeMillis()
         if (watched) {
-            // Angefangene andere Fassungen des Films mitziehen, sonst blieben sie in "Weiterschauen".
-            val films = targets.mapNotNullTo(HashSet()) { filmTitleKey(it.sourceType, it.title) }
-            if (films.isNotEmpty()) {
-                dao.all().filter { it.isUnfinished() && it.filmTitleKey() in films }
-                    .forEach { dao.upsert(it.copy(positionMs = it.durationMs, updatedAt = now)) }
+            // Angefangene und vorgemerkte andere Fassungen mitziehen, sonst blieben sie in "Weiterschauen".
+            val titles = targets.mapNotNullTo(HashSet()) { versionKey(it.sourceType, it.title, it.subtitle) }
+            if (titles.isNotEmpty()) {
+                dao.all().filter { it.isOpen() && it.versionKey() in titles }.forEach {
+                    val end = if (it.isNextUp()) MARKED_DURATION_MS else it.durationMs
+                    dao.upsert(it.copy(positionMs = end, durationMs = end, updatedAt = now))
+                }
             }
             for (target in targets) {
                 val existing = dao.get(target.contentKey)
@@ -207,13 +236,14 @@ class WatchHistoryRepository(
 
     /**
      * Die nächste Folge in "Weiterschauen" vormerken, sobald eine Folge zu Ende gesehen ist. Nicht,
-     * wenn sie schon angefangen, gesehen oder bereits vorgemerkt ist. Spielt man sie, ersetzt der
-     * echte Stand den Eintrag (gleicher contentKey); über den Abgleich steht sie auch auf dem anderen
-     * Gerät.
+     * wenn sie schon angefangen, gesehen (in welcher Fassung auch immer) oder bereits vorgemerkt ist.
+     * Spielt man sie, ersetzt der echte Stand den Eintrag (gleicher contentKey); über den Abgleich steht
+     * sie auch auf dem anderen Gerät.
      */
     suspend fun recordNextUp(target: WatchTarget) {
         val existing = dao.get(target.contentKey)
         if (existing != null && (existing.positionMs > 0 || existing.isNextUp())) return
+        if ((states(listOf(target))[target.contentKey]?.positionMs ?: 0L) > 0) return
         dao.upsert(
             WatchHistoryEntity(
                 contentKey = target.contentKey,

@@ -103,6 +103,7 @@ import tv.streamhub.core.repository.liveStreamId
 import tv.streamhub.core.repository.seriesWatchState
 import tv.streamhub.core.repository.startedFraction
 import tv.streamhub.core.repository.isFavorite
+import tv.streamhub.core.repository.isUnfinished
 import tv.streamhub.core.repository.vodFraction
 import tv.streamhub.core.repository.watchedBadge
 import tv.streamhub.core.settings.HomeRowKind
@@ -1031,7 +1032,8 @@ private fun CompactHeroText(entry: WatchHistoryEntity, nowPlaying: NowPlayingInf
     }
 }
 
-private fun WatchHistoryEntity.isResumable(): Boolean = durationMs > 0 && positionMs > 0
+/** Zu Ende Gesehenes heißt "ZULETZT GESEHEN" - es begänne wieder von vorn. */
+private fun WatchHistoryEntity.isResumable(): Boolean = isUnfinished()
 
 private fun heroKicker(entry: WatchHistoryEntity): String = when {
     entry.sourceType == "LIVE_CHANNEL" -> "LIVE"

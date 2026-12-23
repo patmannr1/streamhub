@@ -45,8 +45,8 @@ class WatchMarks(
     suspend fun series(series: SeriesEntity, watched: Boolean): Boolean {
         val detail = xtream.fetchSeriesDetail(series.seriesId) ?: return false
         // Folgen merken - erst dann kennt die Serienkachel ihren Anteil.
-        seriesUpdates.openSeries(series.seriesId, detail)
-        return episodes(series, detail.episodesBySeason.values.flatten(), watched)
+        seriesUpdates.openSeries(series.seriesId, detail, xtream.seriesVersions(series).items.map { it.seriesId })
+        return episodes(series, detail.episodes(), watched)
     }
 
     suspend fun episodes(series: SeriesEntity, episodes: List<SeriesEpisodeInfo>, watched: Boolean): Boolean {

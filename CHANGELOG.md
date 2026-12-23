@@ -5,6 +5,15 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.28
+
+- Serien, die der Anbieter mehrfach führt (etwa in "Serien" und "Serien - UHD"), stehen nur noch einmal in Suche, "Neue Serien" und Favoriten. Auf der Serienseite wählt der Knopf "Fassung" zwischen ihnen und zeigt, wie viele Folgen jede hat. Ab Werk läuft die normale Fassung, danach bleibt das Gerät bei der, die zuletzt gewählt wurde oder lief
+- "Gesehen", Favorit, "Neue Folgen" und die Stelle zum Fortsetzen gelten für alle Fassungen einer Serie. Wer mitten in einer Folge wechselt, macht dort weiter, wo er war
+- "Weiterschauen" spielt eine Folge in der Fassung weiter, in der sie angefangen wurde
+- Stellt der Anbieter eine schon gesehene Folge neu ein, meldet StreamHub sie nicht mehr als neu
+- Lässt sich eine Serie nicht laden, steht dort "Keine Episoden gefunden" statt endlos "Lädt Staffeln…"
+- Startseite: Ist nichts angefangen, steht oben beim zuletzt gesehenen Titel jetzt "Ansehen" statt "Weiterschauen"
+
 ## 0.9.27
 
 - Filme, die der Anbieter mehrfach führt, stehen nur noch einmal in Filmliste, Suche, "Neue Filme" und Favoriten. Auf der Filmseite wählt der Knopf "Fassung" zwischen ihnen, mit Auflösung, Ton und Datenrate, wenn der Anbieter sie nennt. Ab Werk läuft die normale Fassung, 4K und abgefilmte Kinofassungen nur auf Wunsch. 3D bleibt ein eigener Eintrag und trägt jetzt immer "3D" im Titel

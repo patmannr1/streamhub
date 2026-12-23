@@ -123,7 +123,10 @@ data class SeriesEpisodeInfo(
     val season: Int,
     val episodeNum: Int,
     val containerExtension: String,
-)
+) {
+    /** Staffel und Folge - gleich in allen Fassungen der Serie; null, wenn der Anbieter die Folge nicht nummeriert. */
+    val code: String? get() = if (episodeNum > 0) "$season|$episodeNum" else null
+}
 
 data class SeriesDetail(
     val episodesBySeason: Map<Int, List<SeriesEpisodeInfo>>,
@@ -135,7 +138,9 @@ data class SeriesDetail(
     val youtubeTrailerId: String? = null,
     /** Gesetzt, wenn [plot] nicht vom Anbieter stammt. */
     val plotSource: PlotSource? = null,
-)
+) {
+    fun episodes(): List<SeriesEpisodeInfo> = episodesBySeason.values.flatten()
+}
 
 data class VodDetail(
     val plot: String?,
@@ -838,22 +843,44 @@ class XtreamRepository(
 
     fun observeFavoriteVod(): Flow<List<VodItemEntity>> = vodDao.observeFavorites().collapsed()
 
-    /** Alle Fassungen eines Films, die beste zuerst - höchstens [MAX_FILM_VERSIONS], [item] ist immer dabei. */
-    suspend fun filmVersions(item: VodItemEntity): FilmVersionList {
+    /** Alle Fassungen eines Films, die beste zuerst - höchstens [MAX_VERSIONS], [item] ist immer dabei. */
+    suspend fun filmVersions(item: VodItemEntity): VersionList<VodItemEntity> {
         val candidates = ProviderIds.range(ProviderIds.slotOf(item.streamId)).let { vodDao.named(FilmVersions.searchPattern(item.name), it.first, it.last) }
         val names = categoryNames(vodDao.observeCategories().first())
         val versions = FilmVersions.of(item, candidates, names)
-        val shown = versions.take(MAX_FILM_VERSIONS)
-        val opened = versions.first { it.streamId == item.streamId }
-        return FilmVersionList(if (opened in shown) shown else shown.dropLast(1) + opened, names)
+        return VersionList(shownVersions(versions, versions.first { it.streamId == item.streamId }), names)
+    }
+
+    private fun <T> shownVersions(versions: List<T>, opened: T): List<T> {
+        val shown = versions.take(MAX_VERSIONS)
+        return if (opened in shown) shown else shown.dropLast(1) + opened
     }
 
     suspend fun vodItem(streamId: Int): VodItemEntity? =
         vodDao.item(streamId)?.let { FilmVersions.marked(it, categoryNames(vodDao.observeCategories().first())) }
 
-    fun observeFavoriteSeries(): Flow<List<SeriesEntity>> = seriesDao.observeFavorites()
+    /** Jede Serie einmal, wie bei den Filmen. */
+    private fun Flow<List<SeriesEntity>>.collapsedSeries(): Flow<List<SeriesEntity>> =
+        combine(seriesDao.observeCategories().map(::seriesCategoryNames).distinctUntilChanged(), SeriesVersions::collapse).flowOn(Dispatchers.Default)
 
-    suspend fun seriesById(seriesId: Int): SeriesEntity? = seriesDao.byId(seriesId)
+    private fun seriesCategoryNames(categories: List<SeriesCategoryEntity>): Map<String, String> =
+        categories.associate { it.categoryId to it.categoryName }
+
+    fun observeFavoriteSeries(): Flow<List<SeriesEntity>> = seriesDao.observeFavorites().collapsedSeries()
+
+    /** Wie gemerkt, also auch zwei Fassungen derselben Serie - für die Suche nach neuen Folgen. */
+    suspend fun favoriteSeriesEntries(): List<SeriesEntity> = seriesDao.observeFavorites().first()
+
+    suspend fun seriesById(seriesId: Int): SeriesEntity? =
+        seriesDao.byId(seriesId)?.let { SeriesVersions.marked(it, seriesCategoryNames(seriesDao.observeCategories().first())) }
+
+    /** Alle Fassungen einer Serie, siehe [filmVersions]. */
+    suspend fun seriesVersions(series: SeriesEntity): VersionList<SeriesEntity> {
+        val candidates = ProviderIds.range(ProviderIds.slotOf(series.seriesId)).let { seriesDao.named(SeriesVersions.searchPattern(series.name), it.first, it.last) }
+        val names = seriesCategoryNames(seriesDao.observeCategories().first())
+        val versions = SeriesVersions.of(series, candidates, names)
+        return VersionList(shownVersions(versions, versions.first { it.seriesId == series.seriesId }), names)
+    }
 
     /** Zu einem Verlaufseintrag (dort steht nur der Serienname) die Serie finden - beim Anbieter auf [slot]. */
     suspend fun seriesNamed(name: String, slot: Int): List<SeriesEntity> =
@@ -1017,9 +1044,10 @@ class XtreamRepository(
     fun observeSeriesCategories(): Flow<List<SeriesCategoryEntity>> =
         seriesDao.observeCategories().byProvider { it.categoryId }
 
-    fun observeSeries(categoryId: String): Flow<List<SeriesEntity>> = seriesDao.observeSeries(categoryId)
+    fun observeSeries(categoryId: String): Flow<List<SeriesEntity>> = seriesDao.observeSeries(categoryId).collapsedSeries()
 
-    fun observeRecentlyAddedSeries(limit: Int = 20): Flow<List<SeriesEntity>> = seriesDao.observeRecentlyAdded(limit)
+    fun observeRecentlyAddedSeries(limit: Int = 20): Flow<List<SeriesEntity>> =
+        seriesDao.observeRecentlyAdded(limit * 4).collapsedSeries().map { it.take(limit) }
 
     /** Serienkataloge neu laden, einen Anbieter nach dem anderen (siehe [syncVodCatalog]). */
     suspend fun syncSeriesCatalog(force: Boolean = false): Result<List<String>> =
@@ -1276,7 +1304,9 @@ class XtreamRepository(
             .take(CATALOG_SEARCH_LIMIT)
 
     suspend fun searchSeries(query: String): List<SeriesEntity> =
-        catalogSearch("series", query, CATALOG_SEARCH_LIMIT)?.let { seriesDao.search(it) }.orEmpty()
+        catalogSearch("series", query, CATALOG_SEARCH_LIMIT * 2)?.let { seriesDao.search(it) }.orEmpty()
+            .let { SeriesVersions.collapse(it, seriesCategoryNames(seriesDao.observeCategories().first())) }
+            .take(CATALOG_SEARCH_LIMIT)
 
     private fun catalogSearch(table: String, query: String, limit: Int): SimpleSQLiteQuery? =
         CatalogSearch.build(table, column = "name", query = query, orderBy = "name", limit = limit)
@@ -1301,7 +1331,7 @@ class XtreamRepository(
         const val CATALOG_SEARCH_LIMIT = 25
 
         /** Mehr passen nicht ins Menü auf der Filmseite. */
-        const val MAX_FILM_VERSIONS = 8
+        const val MAX_VERSIONS = 8
 
         /** Sender-Rohtreffer enthalten noch alle Qualitätsvarianten (HD, FHD …) - zusammengefasst wird danach. */
         const val CHANNEL_SEARCH_SCAN = 100

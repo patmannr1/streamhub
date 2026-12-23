@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import tv.streamhub.R
-import tv.streamhub.core.database.MediaFavoriteEntity
 import tv.streamhub.core.database.SeriesEntity
 import tv.streamhub.core.designsystem.watchedActions
 import tv.streamhub.core.repository.SeriesUpdates
@@ -52,7 +51,9 @@ import tv.streamhub.feature.livetv.FAVORITES_CATEGORY_ID
 import tv.streamhub.core.designsystem.TvSafeArea
 import tv.streamhub.core.designsystem.favoriteAction
 import tv.streamhub.core.designsystem.formatRating
+import tv.streamhub.core.repository.MediaFavoritesRepository
 import tv.streamhub.core.repository.SeriesWatchIndex
+import tv.streamhub.core.repository.isFavorite
 import tv.streamhub.core.repository.seriesWatchState
 import tv.streamhub.core.repository.startedFraction
 import tv.streamhub.core.repository.watchedBadge
@@ -267,7 +268,7 @@ fun SeriesListScreen(
             title = item.name,
             actions = listOf(
                 MenuAction("Öffnen", R.drawable.ic_play) { onSeriesSelected(item) },
-                favoriteAction(MediaFavoriteEntity.seriesKey(item.seriesId) in favoriteKeys) { viewModel.toggleFavorite(item) },
+                favoriteAction(favoriteKeys.isFavorite(MediaFavoritesRepository.forSeries(item))) { viewModel.toggleFavorite(item) },
             ) + watchedActions(seriesWatchState(seriesWatch.fraction(item.seriesId, item.name))) { onSetWatched(item, it) },
             onDismiss = { menuItem = null },
         )

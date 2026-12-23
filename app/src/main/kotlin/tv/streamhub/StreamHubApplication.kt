@@ -208,7 +208,7 @@ class StreamHubApplication : Application(), ImageLoaderFactory {
             externalPlots = externalPlots,
             hideSeparators = appSettingsStore.settings.map { it.hideSeparators }.distinctUntilChanged(),
         )
-        seriesUpdates = SeriesUpdates(this, xtreamRepository)
+        seriesUpdates = SeriesUpdates(getSharedPreferences("series_updates", MODE_PRIVATE), xtreamRepository)
         installedApps = InstalledApps(this, applicationScope)
         embyRepository = EmbyRepository(
             apiFactory = { baseUrl, jellyfin, clientAuth -> NetworkModule.createEmbyApi(baseUrl, jellyfin, clientAuth) },

@@ -52,17 +52,21 @@ private val EPISODE_CODE = Regex("""Staffel (\d+) · Folge (\d+)""")
 /**
  * Folgen zusätzlich nach Serie/Staffel/Folge: der Anbieter stellt Folgen gelegentlich neu ein (bessere
  * Fassung, neuer Titel) und vergibt dabei neue IDs - "Carrie (2026)" Folge 3 war gesehen, hatte aber
- * inzwischen eine andere ID.
+ * inzwischen eine andere ID. Dieselbe Folge in "Serien" und "Serien - UHD" zählt damit auch als eine,
+ * siehe [SeriesVersions].
  */
-fun episodeTitleKey(seriesTitle: String, season: Int, episode: Int) = "eptitle:${seriesTitle.trim().lowercase()}|$season|$episode"
+fun episodeTitleKey(seriesTitle: String, season: Int, episode: Int) = "eptitle:${SeriesVersions.titleKey(seriesTitle)}|$season|$episode"
 
 /** Aus dem Untertitel eines Verlaufseintrags ("Staffel 1 · Folge 3 · …"); null, wenn er nicht so aussieht. */
 fun episodeTitleKey(seriesTitle: String, subtitle: String?): String? =
     subtitle?.let(EPISODE_CODE::find)?.let { episodeTitleKey(seriesTitle, it.groupValues[1].toInt(), it.groupValues[2].toInt()) }
 
-/** Gesehener Anteil einer Folge: nach ID, sonst nach Serie/Staffel/Folge. */
-fun Map<String, Float>.episodeFraction(episodeId: String, seriesTitle: String, season: Int, episode: Int): Float? =
-    this[episodeWatchKey(episodeId)] ?: this[episodeTitleKey(seriesTitle, season, episode)]
+/** Gesehener Anteil einer Folge: der weiteste Stand unter allen Fassungen, wie bei [vodFraction]. */
+fun Map<String, Float>.episodeFraction(episodeId: String, seriesTitle: String, season: Int, episode: Int): Float? {
+    val own = this[episodeWatchKey(episodeId)]
+    val any = this[episodeTitleKey(seriesTitle, season, episode)]
+    return if (own != null && any != null) (if (SeriesVersions.hasYear(seriesTitle)) maxOf(own, any) else own) else own ?: any
+}
 
 /** Für das Menü: true = alle Folgen gesehen, false = keine, null = ein Teil. */
 fun seriesWatchState(fraction: Float?): Boolean? = when {
@@ -75,24 +79,24 @@ fun seriesWatchState(fraction: Float?): Boolean? = when {
  * Wie viel einer Serie gesehen ist: gesehene Folgen (nach Serie/Staffel/Folge gezählt) durch die
  * bekannten (SeriesUpdates: Lieblingsserien und jede hier geöffnete Serie). Ohne bekannte Folgen: null.
  */
-class SeriesWatchIndex(private val watchedByTitle: Map<String, Int>, private val knownCounts: Map<Int, Int>) {
+class SeriesWatchIndex(private val watchedByTitle: Map<String, Int>, private val episodeCounts: Map<Int, Int>) {
     fun fraction(seriesId: Int, seriesTitle: String): Float? {
-        val total = knownCounts[seriesId]?.takeIf { it > 0 } ?: return null
-        val watched = watchedByTitle[seriesTitle.trim().lowercase()] ?: return null
+        val total = episodeCounts[seriesId]?.takeIf { it > 0 } ?: return null
+        val watched = watchedByTitle[SeriesVersions.titleKey(seriesTitle)] ?: return null
         return (watched.toFloat() / total).coerceAtMost(1f)
     }
 
     companion object {
         val EMPTY = SeriesWatchIndex(emptyMap(), emptyMap())
 
-        fun build(progress: Map<String, Float>, known: Map<Int, Set<String>>): SeriesWatchIndex {
+        fun build(progress: Map<String, Float>, episodeCounts: Map<Int, Int>): SeriesWatchIndex {
             val watched = HashMap<String, Int>()
             for ((key, fraction) in progress) {
                 if (!key.startsWith("eptitle:") || fraction < WATCHED_FRACTION) continue
                 val series = key.removePrefix("eptitle:").substringBeforeLast('|').substringBeforeLast('|')
                 watched[series] = (watched[series] ?: 0) + 1
             }
-            return SeriesWatchIndex(watched, known.mapValues { it.value.size })
+            return SeriesWatchIndex(watched, episodeCounts)
         }
     }
 }

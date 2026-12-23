@@ -167,14 +167,15 @@ class FilmVersionsTest {
     fun favoriteCountsForEveryVersion() {
         fun favorite(id: Int, title: String) = MediaFavoritesRepository.forVod(film(id, title))
         val dune = favorite(1, "Dune (2024)")
-        val keys = setOf(dune.key, dune.filmKey!!)
+        val keys = setOf(dune.key, dune.titleKey!!)
         assertTrue(keys.isFavorite(favorite(2, "Dune (2024) 4K")))
         assertFalse(keys.isFavorite(favorite(2, "Dune (2021)")))
         assertFalse(keys.isFavorite(favorite(ProviderIds.id(2, 1)!!, "Dune (2024)")))
         assertFalse(keys.isFavorite(favorite(2, "Dune (2024) 3D")))
-        assertNull(favorite(1, "Halloween").filmKey)
+        assertNull(favorite(1, "Halloween").titleKey)
         val series = MediaFavoriteEntity(key = "series:1", kind = MediaFavoriteEntity.KIND_SERIES, refId = "1", title = "Dune (2024)", imageUrl = null, addedAt = 1)
-        assertNull(series.filmKey)
-        assertNotEquals(dune.filmKey, series.filmKey)
+        // Film und Serie gleichen Namens bleiben zweierlei.
+        assertNotEquals(dune.titleKey, series.titleKey)
+        assertFalse(keys.isFavorite(series))
     }
 }

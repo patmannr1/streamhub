@@ -41,6 +41,7 @@ import tv.streamhub.core.designsystem.rememberDetailTint
 import tv.streamhub.core.designsystem.watchedActions
 import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.repository.SeriesUpdates
+import tv.streamhub.core.repository.SeriesVersions
 import tv.streamhub.core.designsystem.SectionTitle
 import tv.streamhub.core.designsystem.StreamHubFocus
 import tv.streamhub.core.designsystem.StreamHubShapes
@@ -66,18 +67,25 @@ fun SeriesDetailScreen(
     onPlayEpisode: (SeriesEpisodeInfo) -> Unit,
     onSetEpisodesWatched: (List<SeriesEpisodeInfo>, Boolean) -> Unit,
 ) {
+    val series by viewModel.series.collectAsState()
+    val versions by viewModel.versions.collectAsState()
+    var choosingVersion by remember { mutableStateOf(false) }
+    // Der Titel gilt für alle Fassungen, ein "4K" am Ende nicht.
+    val title = if (versions.isEmpty()) series.name else SeriesVersions.title(series.name)
     val detail by viewModel.detail.collectAsState()
-    val freshEpisodeIds by viewModel.freshEpisodeIds.collectAsState()
+    val freshIds by viewModel.freshEpisodeIds.collectAsState()
     // Langes OK auf einer Folge: abspielen, (un)gesehen markieren, alle bis hier gesehen.
     var episodeMenu by remember { mutableStateOf<SeriesEpisodeInfo?>(null) }
     fun fractionOf(episode: SeriesEpisodeInfo) =
-        watchProgress.episodeFraction(episode.episodeId, viewModel.series.name, episode.season, episode.episodeNum)
+        watchProgress.episodeFraction(episode.episodeId, series.name, episode.season, episode.episodeNum)
     val context = LocalContext.current
     val listFocusRequester = remember { FocusRequester() }
     val continueFocus = remember { FocusRequester() }
     val seasons = detail?.episodesBySeason
     val ordered = remember(seasons) { seasons.orEmpty().toSortedMap().values.flatMap { season -> season.sortedBy { it.episodeNum } } }
     val next = nextEpisode(ordered, ::fractionOf)
+    // Was inzwischen gesehen ist, ist nicht mehr neu.
+    val freshEpisodeIds = freshIds - ordered.filter { (fractionOf(it) ?: 0f) >= WATCHED_FRACTION }.map { it.episodeId }.toSet()
 
     // Fokus auf "Weiter mit Folge X", sonst auf die erste Episode - nicht auf den Trailer-Button.
     LaunchedEffect(seasons) {
@@ -89,21 +97,21 @@ fun SeriesDetailScreen(
     }
 
     // Seite in der Plakatfarbe - der Verlauf des Banners läuft nahtlos in sie hinein.
-    val tint = rememberDetailTint(detail?.posterUrl ?: viewModel.series.cover)
+    val tint = rememberDetailTint(detail?.posterUrl ?: series.cover)
     Column(modifier = Modifier.fillMaxSize().background(tint)) {
         DetailHero(
             layout = DetailHeroLayout.Banner,
             tint = tint,
-            title = viewModel.series.name,
+            title = title,
             backdropUrl = detail?.backdropUrl,
-            posterUrl = detail?.posterUrl ?: viewModel.series.cover,
+            posterUrl = detail?.posterUrl ?: series.cover,
             metaItems = listOfNotNull(
                 freshEpisodeIds.size.takeIf { it > 0 }?.let(SeriesUpdates::label),
-                watchedSummary(viewModel.series.name, seasons, watchProgress),
+                watchedSummary(series.name, seasons, watchProgress),
                 detail?.releaseDate?.take(4),
             ) + splitGenres(detail?.genre),
-            rating = formatRating(viewModel.series.rating),
-            plot = detail?.plot ?: usablePlot(viewModel.series.plot),
+            rating = formatRating(series.rating),
+            plot = detail?.plot ?: usablePlot(series.plot),
             plotSource = detail?.plotSource,
             isLoading = false,
         ) {
@@ -113,6 +121,14 @@ fun SeriesDetailScreen(
                     iconRes = R.drawable.ic_play,
                     onClick = { onPlayEpisode(next) },
                     modifier = Modifier.focusRequester(continueFocus),
+                )
+            }
+            if (versions.isNotEmpty()) {
+                HeroActionButton(
+                    text = "Fassung ${versions.indexOfFirst { it.series.seriesId == series.seriesId } + 1} von ${versions.size}",
+                    iconRes = R.drawable.ic_hd,
+                    onClick = { choosingVersion = true },
+                    primary = false,
                 )
             }
             val trailerId = detail?.youtubeTrailerId
@@ -156,7 +172,7 @@ fun SeriesDetailScreen(
                                     episodeNum = episode.episodeNum,
                                     isNew = episode.episodeId in freshEpisodeIds,
                                     watched = fractionOf(episode),
-                                    title = cleanEpisodeTitle(viewModel.series.name, episode.title),
+                                    title = cleanEpisodeTitle(series.name, episode.title),
                                     onClick = { onPlayEpisode(episode) },
                                     onLongClick = { episodeMenu = episode },
                                 )
@@ -168,11 +184,25 @@ fun SeriesDetailScreen(
         }
     }
 
+    if (choosingVersion) {
+        ContextMenu(
+            title = "Fassung wählen",
+            subtitle = "Der Anbieter führt diese Serie ${versions.size}-mal.",
+            actions = versions.map { version ->
+                MenuAction(version.label, R.drawable.ic_check.takeIf { version.series.seriesId == series.seriesId }) {
+                    viewModel.select(version.series)
+                }
+            },
+            onDismiss = { choosingVersion = false },
+            initialIndex = versions.indexOfFirst { it.series.seriesId == series.seriesId },
+        )
+    }
+
     episodeMenu?.let { episode ->
         // Abspielreihenfolge über alle Staffeln - "bis hier" heißt alles davor plus diese.
         val upTo = ordered.take(ordered.indexOf(episode) + 1)
         ContextMenu(
-            title = "Folge ${episode.episodeNum} · ${cleanEpisodeTitle(viewModel.series.name, episode.title)}",
+            title = "Folge ${episode.episodeNum} · ${cleanEpisodeTitle(series.name, episode.title)}",
             subtitle = if (episode.season > 0) "Staffel ${episode.season}" else null,
             actions = listOf(MenuAction("Abspielen", R.drawable.ic_play) { onPlayEpisode(episode) }) +
                 watchedActions((fractionOf(episode) ?: 0f) >= WATCHED_FRACTION) { onSetEpisodesWatched(listOf(episode), it) } +

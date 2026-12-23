@@ -11,31 +11,39 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 /**
- * Nur Filme: gleich für alle Fassungen desselben Films beim selben Anbieter - gemerkt wird der Film,
- * nicht die Datei (siehe [FilmVersions]); 3D ist ein eigener Film. null ohne Jahr im Titel: dann zählt nur der Eintrag selbst.
+ * Filme und Serien des Anbieters: gleich für alle Fassungen desselben Titels beim selben Anbieter -
+ * gemerkt wird der Titel, nicht die Datei (siehe [CatalogVersions]); 3D ist ein eigener. null ohne Jahr
+ * im Titel: dann zählt nur der Eintrag selbst.
  */
-val MediaFavoriteEntity.filmKey: String?
-    get() = if (kind == MediaFavoriteEntity.KIND_VOD && FilmVersions.hasYear(title)) "film:${refId.toIntOrNull()?.let(ProviderIds::slotOf)}:${FilmVersions.titleKey(title)}" else null
+val MediaFavoriteEntity.titleKey: String?
+    get() {
+        val sort = when (kind) {
+            MediaFavoriteEntity.KIND_VOD -> "film"
+            MediaFavoriteEntity.KIND_SERIES -> "serie"
+            else -> return null
+        }
+        return if (FilmVersions.hasYear(title)) "$sort:${refId.toIntOrNull()?.let(ProviderIds::slotOf)}:${FilmVersions.titleKey(title)}" else null
+    }
 
-/** Ist [favorite] gemerkt? Bei Filmen zählt jede Fassung. Empfänger: [MediaFavoritesRepository.observeKeys]. */
-fun Set<String>.isFavorite(favorite: MediaFavoriteEntity): Boolean = favorite.key in this || favorite.filmKey?.let { it in this } == true
+/** Ist [favorite] gemerkt? Bei Filmen und Serien zählt jede Fassung. Empfänger: [MediaFavoritesRepository.observeKeys]. */
+fun Set<String>.isFavorite(favorite: MediaFavoriteEntity): Boolean = favorite.key in this || favorite.titleKey?.let { it in this } == true
 
 /** Favoriten für Filme, Serien und Emby-Titel (Sender-Favoriten liegen im [XtreamRepository]). */
 class MediaFavoritesRepository(
     private val dao: MediaFavoriteDao,
     private val syncDao: SyncDao,
 ) {
-    /** Zuletzt gemerkte zuerst; ein in zwei Fassungen gemerkter Film steht einmal da. */
-    fun observeAll(): Flow<List<MediaFavoriteEntity>> = dao.observeAll().map { list -> list.distinctBy { it.filmKey ?: it.key } }
+    /** Zuletzt gemerkte zuerst; ein in zwei Fassungen gemerkter Titel steht einmal da. */
+    fun observeAll(): Flow<List<MediaFavoriteEntity>> = dao.observeAll().map { list -> list.distinctBy { it.titleKey ?: it.key } }
 
-    /** Für [isFavorite]: die Schlüssel aller Einträge, bei Filmen zusätzlich der des Films. */
-    fun observeKeys(): Flow<Set<String>> = dao.observeAll().map { list -> list.flatMapTo(HashSet()) { listOfNotNull(it.key, it.filmKey) } }
+    /** Für [isFavorite]: die Schlüssel aller Einträge, dazu der je Titel. */
+    fun observeKeys(): Flow<Set<String>> = dao.observeAll().map { list -> list.flatMapTo(HashSet()) { listOfNotNull(it.key, it.titleKey) } }
 
     /** An/aus. Entfernen hinterlässt einen Grabstein - sonst holt der Geräteabgleich den Eintrag zurück. */
     suspend fun toggle(favorite: MediaFavoriteEntity) {
         val now = System.currentTimeMillis()
-        val film = favorite.filmKey
-        val known = dao.all().filter { it.key == favorite.key || (film != null && it.filmKey == film) }
+        val title = favorite.titleKey
+        val known = dao.all().filter { it.key == favorite.key || (title != null && it.titleKey == title) }
         if (known.isNotEmpty()) {
             known.forEach {
                 dao.delete(it.key)

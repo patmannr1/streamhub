@@ -37,6 +37,10 @@ interface SeriesDao {
     @Query("SELECT * FROM series WHERE name = :name COLLATE NOCASE AND seriesId BETWEEN :from AND :to LIMIT 5")
     suspend fun byName(name: String, from: Int, to: Int): List<SeriesEntity>
 
+    /** Serien eines Anbieters nach Name, siehe CatalogVersions.searchPattern. */
+    @Query("SELECT * FROM series WHERE seriesId BETWEEN :from AND :to AND name LIKE :pattern ESCAPE '\\' LIMIT 200")
+    suspend fun named(pattern: String, from: Int, to: Int): List<SeriesEntity>
+
     @Query("SELECT * FROM series WHERE lastModifiedAt IS NOT NULL ORDER BY lastModifiedAt DESC LIMIT :limit")
     fun observeRecentlyAdded(limit: Int = 20): Flow<List<SeriesEntity>>
 
