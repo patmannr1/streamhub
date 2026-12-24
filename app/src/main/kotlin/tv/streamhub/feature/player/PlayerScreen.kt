@@ -78,6 +78,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withStarted
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -100,6 +101,7 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -126,6 +128,8 @@ import tv.streamhub.core.diagnostics.MemoryGuard
 import tv.streamhub.core.diagnostics.movieBufferBytes
 import tv.streamhub.core.livetv.ChannelGroup
 import tv.streamhub.core.livetv.ChannelGrouping
+import tv.streamhub.core.livetv.VariantTrouble
+import tv.streamhub.core.livetv.refusesConnection
 import tv.streamhub.core.player.AudioOutput
 import tv.streamhub.core.player.AudioOutputMode
 import tv.streamhub.core.player.AudioTrackPolicy
@@ -161,6 +165,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
@@ -211,11 +216,14 @@ private const val NOTICE_VISIBLE_MS = 6000L
 /** So lange muss das Bild gelaufen sein, damit ein Fehler wieder als "erster" zählt und neu verbunden wird. */
 private const val STABLE_PLAYBACK_MS = 15_000L
 
+/** So lange muss eine Variante laufen, damit klar ist: Leitung und Anbieter sind in Ordnung. */
+private const val VARIANT_RUNS_MS = 5_000L
+
 /** Endet der Dispatcharr-Strom zweimal innerhalb dieser Zeit, spielt der Player eine Weile direkt. */
 private const val DISPATCHARR_RECONNECT_MIN_MS = 10_000L
 
-/** Dispatcharr gar nicht erreichbar - anders als "Leitung belegt" (HTTP 503). */
-private val DISPATCHARR_UNREACHABLE_CODES = setOf(
+/** Keine Antwort: für Dispatcharr heißt das "gar nicht erreichbar" - anders als "Leitung belegt" (HTTP 503). */
+private val NO_ANSWER_CODES = setOf(
     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
 )
@@ -235,6 +243,13 @@ private fun PlaybackException.isAudioOutputError(): Boolean =
     this is ExoPlaybackException &&
         type == ExoPlaybackException.TYPE_RENDERER &&
         MimeTypes.isAudio(rendererFormat?.sampleMimeType)
+
+/**
+ * Sagt der Fehler nichts darüber, ob gerade diese Variante kaputt ist? Keine Antwort kann auch die eigene Leitung
+ * sein, und abgelehnt wird auch, wenn das Konto schon irgendwo spielt.
+ */
+private fun PlaybackException.leavesCauseOpen(): Boolean =
+    errorCode in NO_ANSWER_CODES || (cause as? HttpDataSource.InvalidResponseCodeException)?.let { refusesConnection(it.responseCode) } == true
 
 /** Wo der Fokus gerade liegt: auf der Wurzel (LEFT/RIGHT spulen) oder in der Aktionsleiste. */
 private enum class PlayerZone { Seek, Actions }
@@ -265,11 +280,15 @@ fun PlayerScreen(
     onZap: ((LiveChannelEntity) -> Unit)? = null,
     /** Im Qualitäts-Menü von Hand gewählt - der Aufrufer merkt sich die Variante als neuen Standard. */
     onSelectVariant: ((LiveChannelEntity) -> Unit)? = null,
+    /** Die laufende Variante spielt nicht oder stockt: Wechsel auf die nächstbeste, mit Hinweistext fürs Overlay. */
+    onFailover: ((next: LiveChannelEntity, notice: String, trouble: VariantTrouble) -> Unit)? = null,
     /**
-     * Die laufende Variante spielt nicht (oder stockt nur, dann rough = true): Wechsel auf die nächstbeste,
-     * mit Hinweistext fürs Overlay.
+     * Die laufende Variante spielt seit ein paar Sekunden. afterGivingUp = der Player hatte schon aufgegeben und
+     * wurde von Hand neu gestartet - dann war wohl nicht die Variante schuld.
      */
-    onFailover: ((next: LiveChannelEntity, notice: String, rough: Boolean) -> Unit)? = null,
+    onVariantRuns: ((afterGivingUp: Boolean) -> Unit)? = null,
+    /** Spielte diese Variante beim letzten Mal nicht (siehe BrokenVariants)? Dann nur, wenn sonst keine spielt. */
+    knownBroken: (streamId: Int) -> Boolean = { false },
     /** In dieser Sitzung bereits gescheiterte Varianten des Senders - werden beim Ausweichen übersprungen. */
     failedVariantIds: Set<Int> = emptySet(),
     /** In dieser Sitzung verlassen, weil sie immer wieder stockten - nur noch, wenn sonst keine spielt. */
@@ -507,8 +526,11 @@ fun PlayerScreen(
     // Apply-Phase freigegeben. LaunchedEffects starten danach - so gilt "alte Verbindung zu, dann
     // neue auf", was Anbieter mit Verbindungslimit sonst mit einem Fehler quittieren.
     var connecting by remember { mutableStateOf(beforeConnect != null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(exoPlayer) {
         beforeConnect?.invoke()
+        // Inzwischen auf Home gedrückt? Dann erst weiter, wenn StreamHub wieder zu sehen ist.
+        lifecycleOwner.lifecycle.withStarted { }
         connecting = false
         loadStream()
         if (resumePositionMs > 0) exoPlayer.seekTo(resumePositionMs)
@@ -557,6 +579,10 @@ fun PlayerScreen(
     var errorsSinceStable by remember { mutableIntStateOf(0) }
     var playingSince by remember { mutableLongStateOf(0L) }
     var playbackFailed by remember { mutableStateOf(false) }
+    // Kam auf diese Fehler wenigstens einmal eine Antwort vom Anbieter? Sonst liegt es vielleicht an der Leitung.
+    var troubleAnswered by remember { mutableStateOf(false) }
+    var gaveUp by remember { mutableStateOf(false) }
+    var variantRuns by remember { mutableStateOf(false) }
     // Ton weg, der Aufrufer baut gleich einen neuen Player - bis dahin den Ladekreis zeigen.
     var awaitingAudioRestart by remember { mutableStateOf(false) }
     var everPlayed by remember { mutableStateOf(false) }
@@ -571,7 +597,8 @@ fun PlayerScreen(
     // Sport-Übersicht) ein anderer Sender mit demselben Spiel. Erst wenn die Senderliste da ist,
     // sonst würde ein früher Fehler die Varianten überspringen.
     fun variantAfter(broken: Boolean): LiveChannelEntity? = currentGroup?.let { group ->
-        val id = nextVariant(group.variants.map { it.streamId }, currentStreamId, failedVariantIds, roughVariantIds, broken)
+        val ids = group.variants.map { it.streamId }
+        val id = nextVariant(ids, currentStreamId, failedVariantIds, roughVariantIds + ids.filter(knownBroken), broken)
         group.variants.firstOrNull { it.streamId == id }
     }
     val failoverTarget = variantAfter(broken = true)
@@ -588,6 +615,7 @@ fun PlayerScreen(
     val currentSleep by rememberUpdatedState(sleep)
     val currentOnAudioOutputLost by rememberUpdatedState(onAudioOutputLost)
     val currentOnRestorePassthrough by rememberUpdatedState(onRestorePassthrough)
+    val currentOnVariantRuns by rememberUpdatedState(onVariantRuns)
 
     val rootFocus = remember { FocusRequester() }
     val actionsFocus = remember { FocusRequester() }
@@ -1015,6 +1043,11 @@ fun PlayerScreen(
                 if (playing) {
                     everPlayed = true
                     if (playingSince == 0L) playingSince = System.currentTimeMillis()
+                    // Doch wieder da (von Hand neu verbunden): "Wiedergabe nicht möglich" weg.
+                    if (playbackFailed) {
+                        playbackFailed = false
+                        gaveUp = true
+                    }
                 }
             }
 
@@ -1089,7 +1122,7 @@ fun PlayerScreen(
                 }
                 // Dispatcharr selbst antwortet nicht (Container aus, Server weg): direkt beim Anbieter
                 // weiter, kein Fehler der Variante. "Leitung belegt" (503) zählt dagegen ganz normal.
-                if (dispatcharrUrl != null && error.errorCode in DISPATCHARR_UNREACHABLE_CODES) {
+                if (dispatcharrUrl != null && error.errorCode in NO_ANSWER_CODES) {
                     DispatcharrLive.markUnreachable()
                     EventLog.log("wiedergabe", "„${target.title}“: Dispatcharr nicht erreichbar - spiele direkt beim Anbieter")
                     reception.onReconnect()
@@ -1113,7 +1146,11 @@ fun PlayerScreen(
                     return
                 }
                 val ranStable = playingSince > 0 && System.currentTimeMillis() - playingSince > STABLE_PLAYBACK_MS
-                if (ranStable) errorsSinceStable = 0
+                if (ranStable) {
+                    errorsSinceStable = 0
+                    troubleAnswered = false
+                }
+                if (!error.leavesCauseOpen()) troubleAnswered = true
                 playingSince = 0L
                 errorsSinceStable += 1
                 if (errorsSinceStable >= 2) {
@@ -1217,23 +1254,36 @@ fun PlayerScreen(
     // EINE Verbindung, und ein weiterlaufender Player hielt sie fest - der Fire TV lud nach Home im
     // Schlaf weiter, die Shield bekam nur noch 404. Zurück im Vordergrund geht es weiter: live am
     // Live-Rand, alles andere an derselben Stelle.
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentBeforeConnect by rememberUpdatedState(beforeConnect)
+    val returnScope = rememberCoroutineScope()
     DisposableEffect(lifecycleOwner, exoPlayer) {
         var stoppedInBackground = false
+        var returning: Job? = null
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> if (exoPlayer.playbackState != Player.STATE_IDLE) {
                     stoppedInBackground = true
                     reportProgress(exoPlayer.currentPosition, exoPlayer.duration.takeIf { it > 0 } ?: 0L)
                     exoPlayer.stop()
+                } else {
+                    returning?.cancel()
                 }
                 Lifecycle.Event.ON_START -> if (stoppedInBackground) {
-                    stoppedInBackground = false
-                    if (isLive) {
-                        reconnectLive()
-                    } else {
-                        exoPlayer.prepare()
-                        exoPlayer.play()
+                    returning = returnScope.launch {
+                        // Der Fernseher schaltet gerade wieder in die Rate des Videos - wie beim ersten Start abwarten.
+                        connecting = true
+                        try {
+                            currentBeforeConnect?.invoke()
+                        } finally {
+                            connecting = false
+                        }
+                        stoppedInBackground = false
+                        if (isLive) {
+                            reconnectLive()
+                        } else {
+                            exoPlayer.prepare()
+                            exoPlayer.play()
+                        }
                     }
                 }
                 else -> Unit
@@ -1268,6 +1318,10 @@ fun PlayerScreen(
                 missedSeen = missed
                 if (roughPatch.onEvent("verpasst", 0.0, SystemClock.elapsedRealtime())) runsRough = true
             }
+            if (!variantRuns && exoPlayer.isPlaying && playingSince > 0 && System.currentTimeMillis() - playingSince > VARIANT_RUNS_MS) {
+                variantRuns = true
+                currentOnVariantRuns?.invoke(gaveUp)
+            }
             if (++tick % 10 == 0) {
                 reportProgress(positionMs, durationMs)
                 onSessionEvent?.invoke(PlayerSessionEvent.Progress, positionMs, !exoPlayer.isPlaying)
@@ -1287,18 +1341,19 @@ fun PlayerScreen(
     LaunchedEffect(playbackFailed, failoverTarget) {
         val next = failoverTarget
         if (playbackFailed && next != null && onFailover != null) {
+            val trouble = if (troubleAnswered) VariantTrouble.BROKEN else VariantTrouble.UNCLEAR
             val group = currentGroup
             if (group == null || !group.contains(next.streamId)) {
                 // Anderer Sender mit demselben Spiel (Sport-Übersicht).
                 val from = group?.displayName ?: ChannelGrouping.baseName(target.title)
                 val to = ChannelGrouping.baseName(next.name)
                 EventLog.log("wiedergabe", "Ausweichen: „$from“ spielt nicht, Spiel weiter auf „$to“")
-                onFailover(next, "„$from“ nicht verfügbar – weiter auf „$to“", false)
+                onFailover(next, "„$from“ nicht verfügbar – weiter auf „$to“", trouble)
                 return@LaunchedEffect
             }
             val failedLabel = currentVariant?.let { group.labelOf(it) } ?: "Variante"
             EventLog.log("wiedergabe", "Ausweichen: $failedLabel von „${group.displayName}“ spielt nicht, nehme ${group.labelOf(next)}")
-            onFailover(next, "$failedLabel nicht verfügbar – spiele ${group.labelOf(next)}", false)
+            onFailover(next, "$failedLabel nicht verfügbar – spiele ${group.labelOf(next)}", trouble)
         }
     }
 
@@ -1320,7 +1375,7 @@ fun PlayerScreen(
         }
         val label = currentVariant?.let { group.labelOf(it) } ?: "Variante"
         EventLog.log("wiedergabe", "Ausweichen: $label von „${group.displayName}“ stockt ($trouble), nehme ${group.labelOf(next)}")
-        onFailover(next, "$label stockt – weiter mit ${group.labelOf(next)}", true)
+        onFailover(next, "$label stockt – weiter mit ${group.labelOf(next)}", VariantTrouble.ROUGH)
     }
 
     LaunchedEffect(shownNotice) {
@@ -1868,7 +1923,7 @@ fun PlayerScreen(
                                 when (variant.streamId) {
                                     in failedVariantIds -> "nicht verfügbar"
                                     in roughVariantIds -> "stockte vorhin"
-                                    else -> null
+                                    else -> "ging zuletzt nicht".takeIf { !isCurrent && knownBroken(variant.streamId) }
                                 },
                             ).joinToString("  ·  "),
                             selected = isCurrent,

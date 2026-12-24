@@ -44,10 +44,19 @@ data class EmbyItemDto(
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("BackdropImageTags") val backdropImageTags: List<String> = emptyList(),
     @SerialName("RemoteTrailers") val remoteTrailers: List<EmbyRemoteTrailerDto> = emptyList(),
+    /** Mitwirkende - liefern Emby und Jellyfin nur beim Abruf eines einzelnen Titels. */
+    @SerialName("People") val people: List<EmbyPersonDto>? = null,
     /** Nutzerbezogener Stand (gesehen/Fortsetzen-Punkt) - von /Users/{id}/Items standardmäßig mitgeliefert. */
     @SerialName("UserData") val userData: EmbyUserDataDto? = null,
     /** Nur auf Anfrage (Fields=Chapters): Kapitel samt der Marken für den Vorspann, siehe IntroSpan. */
     @SerialName("Chapters") val chapters: List<EmbyChapterDto>? = null,
+)
+
+@Serializable
+data class EmbyPersonDto(
+    @SerialName("Name") val name: String? = null,
+    /** "Actor", "Director", "Writer", "Producer" … */
+    @SerialName("Type") val type: String? = null,
 )
 
 @Serializable

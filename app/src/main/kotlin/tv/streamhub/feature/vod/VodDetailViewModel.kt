@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import tv.streamhub.core.database.VodItemEntity
 import tv.streamhub.core.repository.FilmVersions
+import tv.streamhub.core.repository.SeriesPart
 import tv.streamhub.core.repository.VodDetail
 import tv.streamhub.core.repository.WatchHistoryRepository
 import tv.streamhub.core.repository.XtreamRepository
@@ -38,6 +39,10 @@ class VodDetailViewModel(
     val selected: StateFlow<VodItemEntity> = _selected
     private var chosenByHand = false
 
+    /** Die übrigen Filme der Reihe, zu der dieser gehört - leer, wenn es keine gibt. */
+    private val _series = MutableStateFlow<List<SeriesPart<VodItemEntity>>>(emptyList())
+    val series: StateFlow<List<SeriesPart<VodItemEntity>>> = _series
+
     /** Fortsetzen-Punkt aus dem Verlauf, für alle Fassungen gemeinsam; 0 = von vorn. */
     private val _resumePositionMs = MutableStateFlow(0L)
     val resumePositionMs: StateFlow<Long> = _resumePositionMs
@@ -71,6 +76,7 @@ class VodDetailViewModel(
             // Plakat und Angaben sofort zeigen, eine fehlende Beschreibung nachreichen.
             _detail.value = repository.withPlot(item.streamId, detail)
         }
+        viewModelScope.launch { _series.value = repository.filmSeries(item) }
     }
 
     /**

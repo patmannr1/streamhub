@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
@@ -58,7 +59,10 @@ import tv.streamhub.core.designsystem.StreamHubTheme
 import tv.streamhub.core.diagnostics.EventLog
 import tv.streamhub.core.epg.EpgImportWorker
 import tv.streamhub.core.epg.EpgImporter
+import tv.streamhub.core.livetv.BrokenVariants
 import tv.streamhub.core.livetv.ChannelGrouping
+import tv.streamhub.core.livetv.VariantTrouble
+import tv.streamhub.core.livetv.blamedVariants
 import tv.streamhub.core.network.usablePlot
 import tv.streamhub.core.player.DispatcharrLive
 import tv.streamhub.core.player.DisplayModeSwitcher
@@ -201,7 +205,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
 class MainActivity : ComponentActivity() {
-    private val displayModes by lazy { DisplayModeSwitcher(window) }
+    private val displayModes by lazy { DisplayModeSwitcher(window, lifecycleScope) }
 
     /** Letzter Tastendruck (elapsedRealtime) - der Bildschirmschoner startet nach einer Weile ohne. */
     private val lastInput = MutableStateFlow(SystemClock.elapsedRealtime())
@@ -227,10 +231,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        displayModes.enter()
         val app = application as StreamHubApplication
         app.remoteControl.setForeground(true)
         // Inzwischen installiert oder entfernt? Dann stimmt die Streaming-Leiste gleich wieder.
         app.installedApps.refresh()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Nach einem Fenster, das StreamHub nur halb verdeckt hat, gibt es kein onStart.
+        displayModes.enter()
+    }
+
+    /** Home-Taste, oder StreamHub öffnet selbst eine andere App. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        displayModes.leave()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (isFinishing) displayModes.leave()
     }
 
     /**
@@ -239,6 +261,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStop() {
         super.onStop()
+        displayModes.stop()
         val app = application as StreamHubApplication
         app.syncInBackground()
         app.updateTvHome()
@@ -365,6 +388,10 @@ private sealed interface Screen {
         val queueIndex: Int = 0,
         /** Varianten des laufenden Senders, die in dieser Sitzung nicht spielten - kein zweiter Versuch beim Ausweichen. */
         val failedVariantIds: Set<Int> = emptySet(),
+        /** Davon die, bei denen offen ist, ob es an ihnen lag (keine Antwort, abgelehnt). */
+        val unclearVariantIds: Set<Int> = emptySet(),
+        /** Diese Variante versuchen, auch wenn sie zuletzt nicht spielte: Es ist keine bessere da. */
+        val tryAnyway: Boolean = false,
         /** Varianten, die nur stockten - der Player kommt erst auf sie zurück, wenn sonst keine spielt. */
         val roughVariantIds: Set<Int> = emptySet(),
         /** Laufende Variante im Qualitäts-Menü gewählt: bei Aussetzern nicht von selbst wechseln. */
@@ -440,9 +467,12 @@ private fun AppRoot(
     val appSettings = LocalAppSettings.current
     // Bildwiederholrate: der Player misst, umgestellt wird hier oben - beim Zappen entsteht jedes Mal
     // ein neuer Player (key(streamUrl)), der Fernseher soll dazwischen aber nicht zurückschalten.
+    // Beim Öffnen läuft das gleich nach dem ersten Bild: Der schwarze Moment fällt so ins Laden.
     val inPlayer = screen is Screen.Player || miniPlayer != null
-    LaunchedEffect(inPlayer, appSettings.matchFrameRate) {
-        if (!inPlayer || !appSettings.matchFrameRate) displayModes.reset()
+    LaunchedEffect(inPlayer, appSettings.matchFrameRate, appSettings.menusAtChannelRate) {
+        if (!inPlayer || !appSettings.matchFrameRate) {
+            displayModes.matchMenu(keepRate = appSettings.matchFrameRate && appSettings.menusAtChannelRate)
+        }
     }
     val refusedHz by displayModes.refusedRate.collectAsState()
     // Für "zurück zum vorherigen Sender" im Player: der gerade laufende und der davor. Gezählt
@@ -532,6 +562,7 @@ private fun AppRoot(
     val context = LocalContext.current
     val frameRates = remember { FrameRateMemory(context) }
     val pictureFormats = remember { PictureFormatMemory(context) }
+    val brokenVariants = remember { BrokenVariants(context) }
     val newEpisodeCounts by seriesUpdates.newCounts.collectAsState()
     val deviceApps by installedApps.apps.collectAsState()
     val firstNewEpisodes by seriesUpdates.firstNew.collectAsState()
@@ -1609,6 +1640,9 @@ private fun AppRoot(
         fun show(player: Screen.Player) {
             if (mini) miniPlayer = player else screen = player
         }
+        // Diese Variante spielte zuletzt nicht: gleich die nehmen, bei der man sonst erst nach ein paar Sekunden
+        // ohne Bild landet. Steht hier und nicht an den Startstellen, damit es für jeden Weg zum Sender gilt.
+        val brokenId = current.target.liveStreamId()?.takeIf { !current.tryAnyway && brokenVariants.isBroken(it) }
         // Zeitversetzt/Archiv bleibt bei "einmal je Sitzung": dort folgt Stück auf Stück, jede Prüfung
         // wäre ein schwarzer Moment zwischen zwei Fenstern.
         val needsProviderCheck = current.target.sourceType in RemoteControl.PROVIDER_KINDS && (
@@ -1618,7 +1652,21 @@ private fun AppRoot(
             } ||
                 (current.target.sourceType == "LIVE_CHANNEL" && DispatcharrLive.isActive && clearedUrl != current.streamUrl)
             )
-        if (needsProviderCheck) {
+        if (brokenId != null) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+            LaunchedEffect(current) {
+                val group = repository.zapGroupsFor(brokenId, current.zapFavorites).firstOrNull { it.contains(brokenId) }
+                val broken = group?.variants?.firstOrNull { it.streamId == brokenId }
+                val next = group?.variants?.firstOrNull { !brokenVariants.isBroken(it.streamId) }
+                val url = next?.let { repository.buildStreamUrl(it.streamId) }
+                if (broken == null || next == null || url == null) {
+                    show(current.copy(tryAnyway = true))
+                } else {
+                    EventLog.log("wiedergabe", "${group.labelOf(broken)} von „${group.displayName}“ ging zuletzt nicht, nehme gleich ${group.labelOf(next)}")
+                    show(current.copy(streamUrl = url, target = liveWatchTarget(next, url)))
+                }
+            }
+        } else if (needsProviderCheck) {
             Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                 LoadingSpinner(modifier = Modifier.align(Alignment.Center), size = 56.dp)
             }
@@ -1636,6 +1684,8 @@ private fun AppRoot(
             }
         } else key(current.streamUrl, current.audioRestarts, current.passthroughRestored) {
             val liveStreamId = current.target.liveStreamId()
+            // Ein Sender - live, zeitversetzt oder aus dem Archiv.
+            val isChannel = current.target.sourceType.startsWith("LIVE_")
             val favoriteIds by repository.observeFavoriteIds().collectAsState(initial = emptyList())
             // Favorit gilt für den Sender als Ganzes: alle Qualitätsvarianten des laufenden Senders.
             val variantIds by produceState(initialValue = listOfNotNull(liveStreamId), liveStreamId) {
@@ -1799,6 +1849,7 @@ private fun AppRoot(
                     repository.buildStreamUrl(channel.streamId)?.let { url ->
                         coroutineScope.launch {
                             repository.rememberVariant(channel)
+                            brokenVariants.clear(channel.streamId)
                             val target = liveWatchTarget(channel, url)
                             pictureFormats.keepFor(target)
                             screen = current.copy(
@@ -1806,6 +1857,7 @@ private fun AppRoot(
                                 target = target,
                                 resumePositionMs = 0L,
                                 failedVariantIds = emptySet(),
+                                unclearVariantIds = emptySet(),
                                 roughVariantIds = emptySet(),
                                 variantPinned = true,
                                 notice = null,
@@ -1814,8 +1866,8 @@ private fun AppRoot(
                     }
                 },
                 // Automatisches Ausweichen ändert den Standard NICHT - morgen kann die beste Variante
-                // wieder laufen.
-                onFailover = { next, notice, rough ->
+                // wieder laufen (bis dahin merkt es sich BrokenVariants).
+                onFailover = { next, notice, trouble ->
                     repository.buildStreamUrl(next.streamId)?.let { url ->
                         val target = liveWatchTarget(next, url)
                         pictureFormats.keepFor(target)
@@ -1824,14 +1876,24 @@ private fun AppRoot(
                                 streamUrl = url,
                                 target = target,
                                 resumePositionMs = 0L,
-                                failedVariantIds = if (rough) current.failedVariantIds else current.failedVariantIds + listOfNotNull(liveStreamId),
-                                roughVariantIds = if (rough) current.roughVariantIds + listOfNotNull(liveStreamId) else current.roughVariantIds,
+                                failedVariantIds = if (trouble == VariantTrouble.ROUGH) current.failedVariantIds else current.failedVariantIds + listOfNotNull(liveStreamId),
+                                unclearVariantIds = if (trouble == VariantTrouble.UNCLEAR) current.unclearVariantIds + listOfNotNull(liveStreamId) else current.unclearVariantIds,
+                                roughVariantIds = if (trouble == VariantTrouble.ROUGH) current.roughVariantIds + listOfNotNull(liveStreamId) else current.roughVariantIds,
+                                tryAnyway = true,
                                 variantPinned = false,
                                 notice = notice,
                             ),
                         )
                     }
                 },
+                onVariantRuns = liveStreamId?.let { streamId ->
+                    { afterGivingUp ->
+                        brokenVariants.clear(streamId)
+                        // Diese läuft, also stimmt die Leitung: Die anderen waren wirklich kaputt.
+                        if (!afterGivingUp) brokenVariants.mark(blamedVariants(current.failedVariantIds, current.unclearVariantIds))
+                    }
+                },
+                knownBroken = brokenVariants::isBroken,
                 previousChannelName = previousLiveChannel?.let { ChannelGrouping.baseName(it.name) },
                 onPreviousChannel = onPreviousChannel,
                 onZap = { channel ->
@@ -1858,7 +1920,7 @@ private fun AppRoot(
                 refusedHz = refusedHz.takeIf { appSettings.matchFrameRate },
                 onFrameRate = { fps ->
                     frameRates.put(current.target, fps)
-                    if (appSettings.matchFrameRate && displayModes.matchFrameRate(fps)) coroutineScope.launch { displayModes.verifySwitch() }
+                    if (appSettings.matchFrameRate) displayModes.matchVideo(fps, isChannel)
                 },
                 // Bildrate schon bekannt (dieser Sender/Film lief hier schon einmal): gleich umschalten
                 // und erst verbinden, wenn HDMI wieder steht - ExoPlayer liest die Fähigkeiten des
@@ -1875,10 +1937,11 @@ private fun AppRoot(
                                 EventLog.log("umschalten", "Bildrate von Emby: $fps fps für „${current.target.title}“ - umschalten vor dem Start")
                                 frameRates.put(current.target, fps)
                             }
-                    if (appSettings.matchFrameRate && known != null && displayModes.matchFrameRate(known)) {
-                        coroutineScope.launch { displayModes.verifySwitch() }
-                        delay(HDMI_SETTLE_MS)
+                    if (appSettings.matchFrameRate) {
+                        if (known != null) displayModes.matchVideo(known, isChannel) else if (!isChannel) displayModes.expectFilm()
                     }
+                    // Auch die Umschaltung von eben abwarten: StreamHub gerade geöffnet oder aus einem Kinofilm zurück.
+                    delay(DisplayModeSwitcher.remainingOf(HDMI_SETTLE_MS))
                 },
                 // Ton weggebrochen (meist HDMI nach dem Umschalten der Bildwiederholrate): warten, bis
                 // der Ausgang wieder da ist, dann ein frischer Player an derselben Stelle - live am
@@ -2303,6 +2366,12 @@ private fun AppRoot(
                         )
                     }
                 },
+                isPartWatched = { (watchProgress.vodFraction(it.streamId, it.name) ?: 0f) >= WATCHED_FRACTION },
+                onOpenPart = { part ->
+                    // Zurück führt zu dem Film, bei dem man angefangen hat, nicht einzeln durch alle Teile.
+                    val origin = current.returnTo as? Screen.VodDetail ?: current
+                    screen = if (part.streamId == origin.item.streamId) origin else Screen.VodDetail(part, returnTo = origin)
+                },
             )
             } }
         }
@@ -2488,6 +2557,10 @@ private fun AppRoot(
                             returnTo = current,
                         )
                     }
+                },
+                onOpenPart = { part ->
+                    val origin = current.returnTo as? Screen.EmbyMovieDetail ?: current
+                    screen = if (part.id == origin.item.id) origin else Screen.EmbyMovieDetail(part, returnTo = origin)
                 },
             )
             } }

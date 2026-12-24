@@ -43,6 +43,11 @@ data class AppSettings(
      */
     val matchFrameRate: Boolean = true,
     /**
+     * Mit [matchFrameRate]: Auch die Menüs laufen in der Rate der Sender. Dann schaltet der Fernseher einmal beim
+     * Öffnen von StreamHub um statt vor jedem Sender (siehe RefreshRates).
+     */
+    val menusAtChannelRate: Boolean = true,
+    /**
      * Ton durchreichen oder selbst dekodieren (siehe [AudioOutputMode]). Ab Werk "Automatisch" auf
      * jedem Gerät - das geht auch, wenn der Receiver mal aus ist.
      */
@@ -87,6 +92,7 @@ class AppSettingsStore(private val context: Context) {
     private val voiceControlKey = booleanPreferencesKey("voice_control")
     private val roomKey = stringPreferencesKey("voice_room")
     private val matchFrameRateKey = booleanPreferencesKey("match_frame_rate")
+    private val menusAtChannelRateKey = booleanPreferencesKey("menus_at_channel_rate")
     private val audioOutputKey = stringPreferencesKey("audio_output")
     private val liveViaDispatcharrKey = booleanPreferencesKey("live_via_dispatcharr")
     private val vodSortKey = stringPreferencesKey("vod_sort")
@@ -117,6 +123,7 @@ class AppSettingsStore(private val context: Context) {
             voiceControl = prefs[voiceControlKey] ?: true,
             room = prefs[roomKey] ?: "",
             matchFrameRate = prefs[matchFrameRateKey] ?: true,
+            menusAtChannelRate = prefs[menusAtChannelRateKey] ?: true,
             audioOutput = AudioOutputMode.parse(prefs[audioOutputKey]),
             liveViaDispatcharr = prefs[liveViaDispatcharrKey] ?: true,
             vodSort = prefs[vodSortKey] ?: "",
@@ -191,6 +198,10 @@ class AppSettingsStore(private val context: Context) {
 
     suspend fun setMatchFrameRate(enabled: Boolean) {
         context.appSettingsDataStore.edit { it[matchFrameRateKey] = enabled }
+    }
+
+    suspend fun setMenusAtChannelRate(enabled: Boolean) {
+        context.appSettingsDataStore.edit { it[menusAtChannelRateKey] = enabled }
     }
 
     suspend fun setAudioOutput(mode: AudioOutputMode) {

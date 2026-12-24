@@ -1,7 +1,6 @@
 package tv.streamhub.feature.settings
 
 import android.content.Context
-import android.os.SystemClock
 import android.view.Display
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import java.util.Locale
@@ -18,10 +17,7 @@ import tv.streamhub.core.player.DisplayModeSwitcher
  * Display-Aufruf ~6,6 s (siehe DisplayModeSwitcher). Während der Wiedergabe gibt es die Seite nicht.
  */
 internal suspend fun deviceStatusLines(context: Context, display: Display?, audioOutput: AudioOutputMode): List<StatusLine> {
-    val sinceSwitch = SystemClock.elapsedRealtime() - DisplayModeSwitcher.lastRequestAt
-    if (DisplayModeSwitcher.lastRequestAt > 0 && sinceSwitch < DisplayModeSwitcher.SETTLE_MS) {
-        delay(DisplayModeSwitcher.SETTLE_MS - sinceSwitch)
-    }
+    delay(DisplayModeSwitcher.remainingOf(DisplayModeSwitcher.SETTLE_MS))
     return withContext(Dispatchers.Default) {
         buildList {
             // Bildschirm: welche Modi Fire OS / Android der App anbietet - erklärt, ob 24 Hz möglich ist.

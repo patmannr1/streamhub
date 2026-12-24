@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import tv.streamhub.core.repository.EmbyItem
 import tv.streamhub.core.repository.EmbyItemDetail
 import tv.streamhub.core.repository.EmbyRepository
+import tv.streamhub.core.repository.SeriesPart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -18,8 +19,13 @@ class EmbyMovieDetailViewModel(
     private val _detail = MutableStateFlow<EmbyItemDetail?>(null)
     val detail: StateFlow<EmbyItemDetail?> = _detail
 
+    /** Die übrigen Filme der Reihe, zu der dieser gehört - leer, wenn es keine gibt. */
+    private val _series = MutableStateFlow<List<SeriesPart<EmbyItem>>>(emptyList())
+    val series: StateFlow<List<SeriesPart<EmbyItem>>> = _series
+
     init {
         refresh()
+        viewModelScope.launch { _series.value = repository.filmSeries(item) }
     }
 
     /**

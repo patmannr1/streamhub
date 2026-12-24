@@ -23,13 +23,15 @@ import tv.streamhub.core.repository.FilmVersions
 import tv.streamhub.core.repository.VodDetail
 import tv.streamhub.core.util.ExternalVideoLauncher
 import tv.streamhub.feature.common.DetailHero
+import tv.streamhub.feature.common.FilmSeriesRow
 import tv.streamhub.feature.common.HeroActionButton
 import tv.streamhub.feature.common.splitGenres
 
 /**
  * Der Fortsetzen-Punkt kommt aus dem lokalen Verlauf (Xtream kennt keinen serverseitigen Stand):
  * > 0 heißt "angefangen, nicht zu Ende" - dann gibt es "Fortsetzen ab …" plus "Von vorn". Führt der
- * Anbieter den Film mehrfach, lässt sich die Fassung wählen.
+ * Anbieter den Film mehrfach, lässt sich die Fassung wählen; gehört er zu einer Reihe, stehen die
+ * übrigen Teile darunter.
  */
 @Composable
 fun VodDetailScreen(
@@ -37,11 +39,14 @@ fun VodDetailScreen(
     /** Schon zu Ende gesehen (Verlauf) - "✓ Gesehen" bei den Angaben. */
     watched: Boolean,
     onPlay: (version: VodItemEntity, resumePositionMs: Long) -> Unit,
+    isPartWatched: (VodItemEntity) -> Boolean,
+    onOpenPart: (VodItemEntity) -> Unit,
 ) {
     val detail by viewModel.detail.collectAsState()
     val resumePositionMs by viewModel.resumePositionMs.collectAsState()
     val versions by viewModel.versions.collectAsState()
     val selected by viewModel.selected.collectAsState()
+    val series by viewModel.series.collectAsState()
     var choosingVersion by remember { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.refreshResume() }
     val context = LocalContext.current
@@ -63,6 +68,9 @@ fun VodDetailScreen(
         isLoading = detail == null,
         credits = detail?.let(::creditsLine),
         plotSource = detail?.plotSource,
+        // Die Zeile mit den übrigen Teilen braucht den Platz einer Textzeile.
+        plotMaxLines = if (series.isEmpty()) 4 else 3,
+        footer = if (series.isEmpty()) null else { -> FilmSeriesRow(series, isPartWatched, onOpenPart) },
     ) { primaryFocus ->
         HeroActionButton(
             text = if (resumePositionMs > 0) "Fortsetzen ab ${formatPlaybackTime(resumePositionMs)}" else "Abspielen",

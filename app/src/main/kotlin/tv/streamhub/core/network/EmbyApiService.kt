@@ -141,5 +141,6 @@ interface EmbyApiService {
         @Query("Recursive") recursive: Boolean = true,
         @Query("IncludeItemTypes") includeItemTypes: String = "Movie,Series,Audio,Photo,MusicAlbum,MusicArtist",
         @Query("Fields") fields: String = "Overview",
+        @Query("Limit") limit: Int? = null,
     ): EmbyItemsResponse
 }

@@ -136,6 +136,10 @@ class SettingsViewModel(
         viewModelScope.launch { appSettingsStore.setMatchFrameRate(enabled) }
     }
 
+    fun setMenusAtChannelRate(enabled: Boolean) {
+        viewModelScope.launch { appSettingsStore.setMenusAtChannelRate(enabled) }
+    }
+
     /** Automatisch → Receiver → Fernseher → Automatisch. Gilt ab der nächsten Wiedergabe. */
     fun nextAudioOutput(current: AudioOutputMode) {
         val modes = AudioOutputMode.entries

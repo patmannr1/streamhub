@@ -148,6 +148,7 @@ suspend fun buildProblemReport(
             add("Fernsehprogramm" to describeEpg(epgState))
         }
         add("Bildwiederholrate anpassen" to if (settings.matchFrameRate) "an" else "aus")
+        if (settings.matchFrameRate) add("Menüs in der Rate der Sender" to if (settings.menusAtChannelRate) "an" else "aus")
         runCatching { deviceStatusLines(context, display, settings.audioOutput) }.getOrNull()?.forEach { add(it.label to it.value) }
         add("Erstellt" to SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.GERMANY).format(Date()))
     }

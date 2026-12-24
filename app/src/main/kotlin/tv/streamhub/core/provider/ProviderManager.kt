@@ -9,6 +9,7 @@ import tv.streamhub.core.database.AppDatabase
 import tv.streamhub.core.database.ListPrefEntity
 import tv.streamhub.core.diagnostics.EventLog
 import tv.streamhub.core.epg.EpgImporter
+import tv.streamhub.core.livetv.BrokenVariants
 import tv.streamhub.core.livetv.FavoriteOrder
 import tv.streamhub.core.player.FrameRateMemory
 import tv.streamhub.core.repository.SeriesUpdates
@@ -42,6 +43,7 @@ class ProviderManager(
                 seriesUpdates.forget(slot)
                 epgImporter.forget(slot)
                 FrameRateMemory(context).forget(slot)
+                BrokenVariants(context).forget(slot)
             }
         }
         EventLog.log("anbieter", "Anbieter auf Platz $slot entfernt")

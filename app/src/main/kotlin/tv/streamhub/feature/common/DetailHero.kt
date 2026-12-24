@@ -37,6 +37,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,11 +92,18 @@ fun DetailHero(
     credits: String? = null,
     /** Gesetzt, wenn [plot] nicht vom Anbieter stammt. */
     plotSource: PlotSource? = null,
+    /** Zeile unter den Knöpfen, etwa die übrigen Teile einer Filmreihe. */
+    footer: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.(primaryFocus: FocusRequester) -> Unit,
 ) {
     val primaryFocus = remember { FocusRequester() }
     if (requestInitialFocus) {
+        val focusManager = LocalFocusManager.current
         LaunchedEffect(Unit) {
+            // Beim Seitenwechsel gibt Android dem Knopf den Fokus schon, bevor er ihn anzeigen kann - er
+            // leuchtete dann erst nach dem ersten Tastendruck. Deshalb einmal lösen und neu setzen.
+            withFrameNanos { }
+            focusManager.clearFocus(force = true)
             runCatching { primaryFocus.requestFocus() }
         }
     }
@@ -270,10 +278,11 @@ fun DetailHero(
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(top = 20.dp),
+                modifier = Modifier.padding(top = 20.dp).then(if (footer != null) Modifier.keepsFocusInRow() else Modifier),
             ) {
                 actions(primaryFocus)
             }
+            footer?.invoke()
         }
     }
 }

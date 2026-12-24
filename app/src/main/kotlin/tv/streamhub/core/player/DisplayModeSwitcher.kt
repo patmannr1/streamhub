@@ -1,193 +1,182 @@
 package tv.streamhub.core.player
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.hardware.display.DisplayManager
 import android.os.SystemClock
 import android.view.Display
 import android.view.Window
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import tv.streamhub.core.diagnostics.EventLog
-import kotlin.math.abs
-
-private const val MENU_MIN_HZ = 59f
-private const val KEY_MENU_MODE = "menu_mode_id"
-
-/** Bildraten, die im Fernsehen und bei Filmen vorkommen. */
-private val STANDARD_FRAME_RATES = floatArrayOf(23.976f, 24f, 25f, 29.97f, 30f, 50f, 59.94f, 60f)
 
 /**
  * Stellt den Fernseher auf die Bildwiederholrate, die zur Bildrate des Videos passt. Beide Geräte
- * laufen im Menü mit 59,94 Hz - deutsches Fernsehen hat 50 Bilder pro Sekunde, der Bildschirm muss
+ * laufen von sich aus mit 59,94 Hz - deutsches Fernsehen hat 50 Bilder pro Sekunde, der Bildschirm muss
  * dann jedes fünfte Bild doppelt zeigen, und Schwenks und Laufschriften ruckeln.
  *
  * Über preferredDisplayModeId statt Surface.setFrameRate: das geht ab API 23 und damit auch auf dem
  * Fire TV (Fire OS 6 = API 25), und es schaltet auch dann um, wenn der Wechsel nicht nahtlos geht
  * (HDMI synchronisiert neu, 1-2 s schwarz) - setFrameRate tut das auf Android 11 nicht.
  * Die Auflösung bleibt, wie sie ist; gesucht wird nur unter den Modi der laufenden Auflösung.
+ *
+ * Welche Rate wann gilt, entscheidet [RefreshRates]. Alles hier muss auf dem Haupt-Thread laufen.
  */
-class DisplayModeSwitcher(private val window: Window) {
-    private var requestedModeId = 0
+class DisplayModeSwitcher(private val window: Window, private val scope: CoroutineScope) {
+    private val prefs = window.context.getSharedPreferences("display_mode", Context.MODE_PRIVATE)
 
-    private var lastLogged: String? = null
+    private val rates = RefreshRates(
+        screen = object : RefreshRates.Screen {
+            override val mode: ScreenMode? get() = modeOf()
+            override val modes: List<ScreenMode> get() = modesOf()
+            override fun request(modeId: Int) = this@DisplayModeSwitcher.request(modeId)
+        },
+        memory = RateMemory(prefs),
+        log = { EventLog.log("bildrate", it) },
+        now = SystemClock::elapsedRealtime,
+    )
 
-    /** Rate des angeforderten Modus - erspart beim nächsten Aufruf mit derselben Rate jede Display-Abfrage. */
-    private var requestedRate = 0f
+    /** Fire OS lässt den Fernseher in der letzten Rate stehen, auch in allen anderen Apps. Android stellt selbst zurück. */
+    private val keepsLastRate = window.context.packageManager.hasSystemFeature("amazon.hardware.fire_tv")
 
-    /** Gleiche Meldung nicht bei jeder Messung erneut ins Protokoll. */
-    private fun logOnce(text: String) {
-        if (text == lastLogged) return
-        lastLogged = text
-        EventLog.log("bildrate", text)
+    private var verifying: Job? = null
+
+    private val displays = window.context.getSystemService(DisplayManager::class.java)
+    private var listening = false
+    private val listener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        // Die eigene Umschaltung meldet sich hier auch.
+        override fun onDisplayChanged(displayId: Int) {
+            if (!isSettling()) rates.screenChanged()
+        }
     }
-
-    private val _refusedRate = MutableStateFlow<Float?>(null)
 
     /** Die Rate, die das Gerät zuletzt trotz Anforderung nicht eingestellt hat - für die Stream-Info. */
-    val refusedRate: StateFlow<Float?> = _refusedRate.asStateFlow()
+    val refusedRate: StateFlow<Float?> get() = rates.refusedRate
 
-    /** Abgelehnte Rate → wann. Bis [REFUSAL_MS] vorbei ist, wird sie nicht noch einmal angefordert. */
-    private val refusals = HashMap<Float, Long>()
+    /** Ein Video mit dieser Bildrate läuft oder startet gleich. */
+    fun matchVideo(fps: Float, isChannel: Boolean) = rates.matchVideo(fps, isChannel)
 
-    /** Modus vor der ersten Umschaltung (das Menü, meist 59,94 Hz) - dorthin geht es beim Verlassen zurück. */
-    private var originalModeId = 0
+    /** Gleich läuft ein Film mit noch unbekannter Bildrate. */
+    fun expectFilm() = rates.expectFilm()
 
-    /**
-     * Muss auf dem Haupt-Thread laufen. Ohne passenden Modus bleibt alles, wie es ist.
-     * true = es wird jetzt umgeschaltet (HDMI synchronisiert neu, der Ton fehlt ~1 s).
-     */
-    fun matchFrameRate(fps: Float): Boolean {
-        val target = targetRefreshRate(fps) ?: return false.also { logOnce("$fps fps: keine übliche Bildrate, nichts verstellt") }
-        // Schon angefordert (die gemerkte Rate vor dem Verbinden, gleich danach die Messung): NICHT beim
-        // Display nachfragen. Der Display-Dienst ist auf dem Fire TV während der HDMI-Umstellung
-        // gesperrt - jede Abfrage hielt die App dort ~6,6 s an (gemessen: 395 übersprungene Bilder).
-        if (requestedModeId != 0 && target == requestedRate) return false
-        val refusedAt = refusals[target]
-        if (refusedAt != null && SystemClock.elapsedRealtime() - refusedAt < REFUSAL_MS) {
-            // Womöglich steht noch die Rate der vorigen Sendung - dann lieber die des Menüs.
-            reset()
-            _refusedRate.value = target
-            return false
-        }
-        _refusedRate.value = null
-        val display = window.decorView.display ?: return false
-        val current = display.mode
-        val mode = display.supportedModes
-            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
-            // 0,05 % trennt 23,976 von 24 und 59,94 von 60 (die liegen 0,1 % auseinander).
-            .firstOrNull { abs(it.refreshRate - target) / target < 0.0005f }
-            ?: return false.also {
-                logOnce(
-                    "$fps fps: kein Modus mit $target Hz bei ${current.physicalWidth}×${current.physicalHeight} - angeboten: " +
-                        display.supportedModes.joinToString { "${it.modeId}=${it.physicalWidth}×${it.physicalHeight}@${it.refreshRate}" },
-                )
-            }
-        if (mode.modeId == requestedModeId) return false
-        EventLog.log("bildrate", "$fps fps → Modus ${mode.modeId} ($target Hz), vorher Modus ${current.modeId} (${current.refreshRate} Hz)")
-        // Läuft der Fernseher ohnehin schon so (Menü in derselben Rate), gibt es nichts umzuschalten.
-        val switching = mode.modeId != current.modeId
-        if (originalModeId == 0) originalModeId = menuModeId(display, current)
-        requestedModeId = mode.modeId
-        requestedRate = target
-        if (switching) lastRequestAt = SystemClock.elapsedRealtime()
-        window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
-        return switching
+    /** Ein Menü ist zu sehen. [keepRate]: Es behält die Rate der Sender. */
+    fun matchMenu(keepRate: Boolean) {
+        rates.menusKeepRate = keepRate
+        rates.matchMenu()
     }
 
-    /**
-     * Nach einer Umschaltung ([matchFrameRate] = true): Hat das Gerät sie auch ausgeführt? Manche bieten
-     * eine Rate an und lehnen sie dann ab. Eine stehen gebliebene Anforderung versucht das System bei
-     * jedem einzelnen Bild von Neuem - deshalb wird sie dann zurückgenommen.
-     *
-     * Nachgesehen wird erst nach [SETTLE_MS] (vorher hinge die Abfrage auf dem Fire TV) und, falls HDMI
-     * nur langsam ist, noch ein zweites Mal.
-     */
-    suspend fun verifySwitch() {
-        val wanted = requestedModeId
-        val rate = requestedRate
-        val requestedAt = lastRequestAt
-        if (wanted == 0) return
-        for (wait in longArrayOf(SETTLE_MS, SECOND_LOOK_MS)) {
-            delay(wait)
-            // Inzwischen etwas anderes angefordert, oder dasselbe noch einmal - dann prüft das der neue Durchgang.
-            if (requestedModeId != wanted || lastRequestAt != requestedAt) return
-            val active = window.decorView.display?.mode ?: return
-            if (active.modeId == wanted) return
-            if (wait != SECOND_LOOK_MS) continue
-            EventLog.log("bildrate", "$rate Hz angefordert, das Gerät bleibt aber bei ${active.refreshRate} Hz - Anforderung zurückgenommen")
-            refusals[rate] = SystemClock.elapsedRealtime()
-            _refusedRate.value = rate
-            requestedModeId = 0
-            originalModeId = 0
-            window.attributes = window.attributes.apply { preferredDisplayModeId = active.modeId }
-        }
+    /** StreamHub ist (wieder) zu sehen. */
+    fun enter() {
+        if (!listening) displays?.registerDisplayListener(listener, null)
+        listening = true
+        rates.enter()
     }
 
-    /**
-     * Der Modus des Menüs. Läuft der Fernseher gerade mit Menü-Rate (59,94/60 Hz), ist es der laufende
-     * - der wird gemerkt. Sonst hängt er noch von früher auf einer Sendungsrate (Fire OS schaltete
-     * nie zurück): dann der gemerkte, ersatzweise 59,94 Hz in derselben Auflösung.
-     */
-    private fun menuModeId(display: Display, current: Display.Mode): Int {
-        val prefs = window.context.getSharedPreferences("display_mode", Context.MODE_PRIVATE)
-        if (current.refreshRate >= MENU_MIN_HZ) {
-            prefs.edit().putInt(KEY_MENU_MODE, current.modeId).apply()
-            return current.modeId
-        }
-        val stored = prefs.getInt(KEY_MENU_MODE, 0)
-        if (display.supportedModes.any { it.modeId == stored }) return stored
-        return display.supportedModes
-            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight && it.refreshRate >= MENU_MIN_HZ }
-            .minByOrNull { abs(it.refreshRate - 59.94f) }
-            ?.modeId ?: current.modeId
+    /** Der Nutzer verlässt StreamHub. Solange das Fenster noch da ist - danach gilt keine Anforderung mehr. */
+    fun leave() {
+        if (keepsLastRate) rates.leave(restore = true)
     }
 
-    /**
-     * Zurück zum Modus von vorher - beim Verlassen des Players. Ausdrücklich anfordern: "keine
-     * Vorgabe" (0) lässt Fire OS 6 einfach auf 50 Hz stehen (am Stick gemessen), das Menü lief dann
-     * weiter mit der Bildrate der letzten Sendung.
-     */
-    fun reset() {
-        _refusedRate.value = null
-        if (requestedModeId == 0) return
-        requestedModeId = 0
-        val back = originalModeId
-        originalModeId = 0
+    /** StreamHub ist nicht mehr zu sehen. */
+    fun stop() {
+        rates.leave(restore = false)
+        verifying?.cancel()
+        displays?.unregisterDisplayListener(listener)
+        listening = false
+    }
+
+    private fun request(modeId: Int) {
+        val switching = modeId != modeOf()?.id
+        window.attributes = window.attributes.apply { preferredDisplayModeId = modeId }
+        verifying?.cancel()
+        if (!switching) return
+        headingFor = modeId
         lastRequestAt = SystemClock.elapsedRealtime()
-        window.attributes = window.attributes.apply { preferredDisplayModeId = back }
+        // Nachgesehen wird erst, wenn HDMI wieder steht (vorher hinge die Abfrage auf dem Fire TV), und falls das
+        // nur langsam geht, noch ein zweites Mal.
+        verifying = scope.launch {
+            delay(SETTLE_MS)
+            if (rates.verify(lastLook = false)) return@launch
+            delay(SECOND_LOOK_MS)
+            rates.verify(lastLook = true)
+        }
     }
+
+    /**
+     * Der laufende Modus. Mitten in einer Umschaltung NICHT beim Display nachfragen: Der Display-Dienst ist auf dem
+     * Fire TV so lange gesperrt, jede Abfrage hielt die App dort ~6,6 s an (gemessen: 395 übersprungene Bilder).
+     * Dann gilt der eben angeforderte.
+     */
+    private fun modeOf(): ScreenMode? {
+        if (isSettling()) knownModes.firstOrNull { it.id == headingFor }?.let { return it }
+        return window.decorView.display?.mode?.toScreenMode()
+    }
+
+    private fun modesOf(): List<ScreenMode> {
+        if (isSettling() && knownModes.isNotEmpty()) return knownModes
+        return window.decorView.display?.supportedModes.orEmpty().map { it.toScreenMode() }.also { knownModes = it }
+    }
+
+    private fun Display.Mode.toScreenMode() = ScreenMode(modeId, physicalWidth, physicalHeight, refreshRate)
 
     companion object {
         /**
-         * Wann zuletzt umgeschaltet wurde (elapsedRealtime). Wer außerhalb der Wiedergabe beim Display
-         * nachfragt (Statusseite), wartet [SETTLE_MS] ab - während der HDMI-Umstellung hängt jede
-         * Abfrage auf dem Fire TV ~6,6 s.
+         * Wann zuletzt umgeschaltet wurde (elapsedRealtime), wohin und unter welchen Modi. Gilt für den Fernseher,
+         * nicht für ein Fenster: StreamHub kann inzwischen beendet und neu geöffnet sein.
          */
-        @Volatile var lastRequestAt = 0L
-            private set
+        private var lastRequestAt = 0L
+        private var headingFor = 0
+        private var knownModes = emptyList<ScreenMode>()
 
+        /** So lange nach einer Umschaltung hängt auf dem Fire TV jede Abfrage beim Display (~6,6 s). */
         const val SETTLE_MS = 7_000L
 
         private const val SECOND_LOOK_MS = 5_000L
-        private const val REFUSAL_MS = 30 * 60_000L
+
+        /** So viel fehlt noch, bis seit der letzten Umschaltung [span] ms vergangen sind; 0 = nichts abzuwarten. */
+        fun remainingOf(span: Long): Long =
+            if (lastRequestAt == 0L) 0L else (lastRequestAt + span - SystemClock.elapsedRealtime()).coerceIn(0L, span)
+
+        private fun isSettling(): Boolean = remainingOf(SETTLE_MS) > 0
     }
 }
 
-/**
- * Welche Bildwiederholrate zu einer gemessenen Bildrate gehört; null, wenn die Messung zu keiner
- * üblichen Bildrate passt - dann lieber nichts verstellen.
- */
-internal fun targetRefreshRate(fps: Float): Float? {
-    val standard = STANDARD_FRAME_RATES.minBy { abs(it - fps) / it }
-    if (abs(standard - fps) / standard > 0.01f) return null
-    // 25 und 30 doppelt: Sendungen mit Halbbildern kommen mit 25 Zeitstempeln pro Sekunde an, zeigen
-    // nach dem Deinterlacing aber 50 Bewegungsphasen - ein 25-Hz-Modus würde die Hälfte verschlucken.
-    // Kinofilme (24 bzw. 23,976) dagegen in ihrer eigenen Rate.
-    return when (standard) {
-        25f -> 50f
-        29.97f -> 59.94f
-        30f -> 60f
-        else -> standard
+/** Liegt auf der Platte, weil StreamHub jederzeit beendet werden kann - auch mitten in einer Sendung. */
+private class RateMemory(private val prefs: SharedPreferences) : RefreshRates.Memory {
+    init {
+        // Bis 0.9.28 blieb ein Fire TV beim Verlassen in der Rate der letzten Sendung stehen. Läuft er beim ersten
+        // Start danach noch so, ist das nicht die Rate des Systems - die lag bei allen, die hier vermerkt sind, um 60 Hz.
+        if (prefs.contains(KEY_OLD_MENU_MODE)) prefs.edit().remove(KEY_OLD_MENU_MODE).putFloat(KEY_SYSTEM_RATE, 59.94f).apply()
+    }
+
+    override var systemRate: Float?
+        get() = prefs.getFloat(KEY_SYSTEM_RATE, 0f).takeIf { it > 0f }
+        set(value) = put(KEY_SYSTEM_RATE, value)
+
+    /** Wer hier seit [CHANNEL_RATE_MS] keinen Sender mehr sah, soll beim Öffnen auch kein schwarzes Bild sehen. */
+    override var channelRate: Float?
+        get() = prefs.getFloat(KEY_CHANNEL_RATE, 0f)
+            .takeIf { it > 0f && System.currentTimeMillis() - prefs.getLong(KEY_CHANNEL_RATE_AT, 0L) in 0..CHANNEL_RATE_MS }
+        set(value) {
+            put(KEY_CHANNEL_RATE, value)
+            prefs.edit().putLong(KEY_CHANNEL_RATE_AT, System.currentTimeMillis()).apply()
+        }
+
+    private fun put(key: String, value: Float?) {
+        prefs.edit().apply { if (value == null) remove(key) else putFloat(key, value) }.apply()
+    }
+
+    private companion object {
+        const val KEY_SYSTEM_RATE = "system_rate"
+        const val KEY_CHANNEL_RATE = "channel_rate"
+        const val KEY_CHANNEL_RATE_AT = "channel_rate_at"
+        const val KEY_OLD_MENU_MODE = "menu_mode_id"
+        const val CHANNEL_RATE_MS = 14 * 24 * 60 * 60_000L
     }
 }

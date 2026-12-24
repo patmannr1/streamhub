@@ -37,6 +37,10 @@ interface VodDao {
     @Query("SELECT * FROM vod_items WHERE streamId BETWEEN :from AND :to AND name LIKE :pattern ESCAPE '\\' LIMIT 200")
     suspend fun named(pattern: String, from: Int, to: Int): List<VodItemEntity>
 
+    /** Filme eines Anbieters, deren Titel so anfängt - auch hinter einem Kürzel wie "DE: ", siehe FilmSeries.searchPattern. */
+    @Query("SELECT * FROM vod_items WHERE streamId BETWEEN :from AND :to AND (name LIKE :pattern OR name LIKE '% ' || :pattern) LIMIT 1000")
+    suspend fun startingWith(pattern: String, from: Int, to: Int): List<VodItemEntity>
+
     @Query("SELECT * FROM vod_items WHERE addedAt IS NOT NULL ORDER BY addedAt DESC LIMIT :limit")
     fun observeRecentlyAdded(limit: Int = 20): Flow<List<VodItemEntity>>
 

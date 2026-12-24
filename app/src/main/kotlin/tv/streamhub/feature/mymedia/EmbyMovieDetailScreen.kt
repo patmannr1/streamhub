@@ -13,17 +13,21 @@ import tv.streamhub.core.designsystem.endsAtLabel
 import tv.streamhub.core.designsystem.formatPlaybackTime
 import tv.streamhub.core.designsystem.formatRating
 import tv.streamhub.core.designsystem.rememberClock
+import tv.streamhub.core.repository.EmbyItem
 import tv.streamhub.core.repository.resumeIfUnfinished
 import tv.streamhub.core.util.ExternalVideoLauncher
 import tv.streamhub.feature.common.DetailHero
+import tv.streamhub.feature.common.FilmSeriesRow
 import tv.streamhub.feature.common.HeroActionButton
 
 @Composable
 fun EmbyMovieDetailScreen(
     viewModel: EmbyMovieDetailViewModel,
     onPlay: (resumePositionMs: Long) -> Unit,
+    onOpenPart: (EmbyItem) -> Unit,
 ) {
     val detail by viewModel.detail.collectAsState()
+    val series by viewModel.series.collectAsState()
     val context = LocalContext.current
     val overview = detail?.overview ?: viewModel.item.overview
 
@@ -53,6 +57,9 @@ fun EmbyMovieDetailScreen(
         rating = formatRating(detail?.communityRating),
         plot = overview,
         isLoading = detail == null && overview.isNullOrBlank(),
+        // Wie bei den Filmen vom Anbieter: die Zeile mit den übrigen Teilen braucht Platz.
+        plotMaxLines = if (series.isEmpty()) 4 else 3,
+        footer = if (series.isEmpty()) null else { -> FilmSeriesRow(series, isWatched = { it.played }, onOpen = onOpenPart) },
     ) { primaryFocus ->
         HeroActionButton(
             text = if (resumeMs > 0) "Fortsetzen ab ${formatPlaybackTime(resumeMs)}" else "Abspielen",

@@ -15,6 +15,15 @@ internal fun PictureSoundArea(viewModel: SettingsViewModel, appSettings: AppSett
             "Bildwiederholrate: wie im System eingestellt"
         },
     ) { viewModel.setMatchFrameRate(!appSettings.matchFrameRate) }
+    if (appSettings.matchFrameRate) {
+        SettingsButton("Menüs in der Rate der Sender: ${if (appSettings.menusAtChannelRate) "an" else "aus"}") {
+            viewModel.setMenusAtChannelRate(!appSettings.menusAtChannelRate)
+        }
+        SettingsHint(
+            "Sender starten dann schneller, weil der Fernseher nicht jedes Mal umschalten muss. " +
+                "Dafür wird das Bild beim Öffnen und Verlassen von StreamHub kurz schwarz.",
+        )
+    }
 
     val languages = appSettings.trackLanguages
     SettingsHeading("Ton")

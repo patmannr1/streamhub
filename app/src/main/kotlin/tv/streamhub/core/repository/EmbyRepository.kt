@@ -90,6 +90,9 @@ private val CONTAINER_TYPES = setOf(
     "Series", "Season", "MusicAlbum", "MusicArtist", "Folder", "PhotoAlbum", "BoxSet", "CollectionFolder",
 )
 
+/** Mehr Treffer braucht die Suche nach einer Filmreihe nicht. */
+private const val SERIES_SEARCH_LIMIT = 200
+
 /** Emby rechnet in 100-ns-Ticks. */
 private const val TICKS_PER_MS = 10_000L
 
@@ -389,6 +392,30 @@ class EmbyRepository(
         val token = accessToken ?: return emptyList()
         return try {
             api.searchItems(userId = uid, token = token, searchTerm = query, includeItemTypes = types).items.map { it.toEmbyItem() }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Die übrigen Teile der Filmreihe, zu der [item] gehört, siehe [FilmSeries]. */
+    suspend fun filmSeries(item: EmbyItem): List<SeriesPart<EmbyItem>> {
+        val api = api ?: return emptyList()
+        val uid = userId ?: return emptyList()
+        val token = accessToken ?: return emptyList()
+        val shown = FilmSeries.film(item, item.name, item.year)
+        return try {
+            val found = api.searchItems(
+                userId = uid, token = token, searchTerm = FilmSeries.searchTerm(shown), includeItemTypes = "Movie", fields = "ProductionYear", limit = SERIES_SEARCH_LIMIT,
+            ).items.map { it.toEmbyItem() }
+            withContext(Dispatchers.Default) {
+                FilmSeries.find(shown, found.map { FilmSeries.film(it, it.name, it.year) }) { film ->
+                    // Mitwirkende stehen nur im Einzelabruf. Die ersten zehn Darsteller genügen, Statisten verwirren.
+                    val people = api.getItemDetail(userId = uid, itemId = film.id, token = token).people.orEmpty()
+                    (people.filter { it.type == "Director" } + people.filter { it.type == "Actor" }.take(10)).mapNotNullTo(HashSet()) { it.name?.lowercase() }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emptyList()
         }

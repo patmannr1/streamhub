@@ -851,6 +851,22 @@ class XtreamRepository(
         return VersionList(shownVersions(versions, versions.first { it.streamId == item.streamId }), names)
     }
 
+    /**
+     * Die übrigen Teile der Filmreihe, zu der [item] gehört, siehe [FilmSeries]. Darsteller und Regie
+     * kommen aus den Filmdetails; die sind zwischengespeichert und werden nur im Zweifel gebraucht.
+     */
+    suspend fun filmSeries(item: VodItemEntity): List<SeriesPart<VodItemEntity>> = withContext(Dispatchers.Default) {
+        val shown = FilmSeries.film(item, item.name)
+        val pattern = FilmSeries.searchPattern(shown) ?: return@withContext emptyList()
+        val candidates = ProviderIds.range(ProviderIds.slotOf(item.streamId)).let { vodDao.startingWith(pattern, it.first, it.last) }
+        if (candidates.size < 2) return@withContext emptyList()
+        val films = FilmVersions.collapse(candidates, categoryNames(vodDao.observeCategories().first()))
+        FilmSeries.find(shown, films.map { FilmSeries.film(it, it.name) }) { film ->
+            val detail = fetchVodDetail(film.streamId)
+            listOfNotNull(detail?.director, detail?.cast).flatMap { it.split(',') }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        }
+    }
+
     private fun <T> shownVersions(versions: List<T>, opened: T): List<T> {
         val shown = versions.take(MAX_VERSIONS)
         return if (opened in shown) shown else shown.dropLast(1) + opened

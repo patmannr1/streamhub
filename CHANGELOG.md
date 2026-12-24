@@ -5,6 +5,13 @@ Was in jeder Version neu ist, neueste oben. Je Version eine Überschrift `## <ve
 Version als Text für das Update; die App zeigt beim Update alle Abschnitte zwischen der installierten
 und der neuen Version.
 
+## 0.9.29
+
+- Sender starten schneller: Der Fernseher bleibt auch in den Menüs in der Bildwiederholrate der Sender (meist 50 Hz) und muss nicht mehr vor jedem Sender umschalten. Beim ersten Sender nach dem Update schaltet er noch wie gewohnt um, danach nur noch einmal beim Öffnen von StreamHub und bei Filmen mit eigener Bildrate. Das Bild ist dabei kurz schwarz. Abschaltbar unter Einstellungen → Bild, Ton, Untertitel
+- Läuft eine Fassung eines Senders nicht, merkt StreamHub sich das und startet beim nächsten Mal gleich mit der, die lief. Nach drei Stunden, bei wiederholten Fehlern erst nach Tagen, versucht es die alte wieder. Im Qualitätsmenü steht so lange "ging zuletzt nicht" dabei, von Hand lässt sie sich jederzeit starten
+- Filmreihen: Auf der Filmseite stehen die übrigen Teile, bei "Hangover 3" also auch Teil 1 und 2, mit Haken, wenn sie schon gesehen sind. Das gilt für Filme vom Anbieter und vom eigenen Emby- oder Jellyfin-Server. Erkannt werden Reihen am Titel; heißen die Teile ganz verschieden, bleibt die Zeile weg
+- Auf der Filmseite leuchtet "Abspielen" gleich nach dem Öffnen, nicht erst nach dem ersten Tastendruck
+
 ## 0.9.28
 
 - Serien, die der Anbieter mehrfach führt (etwa in "Serien" und "Serien - UHD"), stehen nur noch einmal in Suche, "Neue Serien" und Favoriten. Auf der Serienseite wählt der Knopf "Fassung" zwischen ihnen und zeigt, wie viele Folgen jede hat. Ab Werk läuft die normale Fassung, danach bleibt das Gerät bei der, die zuletzt gewählt wurde oder lief

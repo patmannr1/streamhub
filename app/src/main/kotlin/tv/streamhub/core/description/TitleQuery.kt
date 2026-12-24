@@ -51,7 +51,8 @@ object TitleQueries {
         }.distinct()
     }
 
-    private fun stripPrefixes(name: String): String {
+    /** "DE: Dune" oder "4K | Dune" → "Dune". */
+    internal fun stripPrefixes(name: String): String {
         var text = name.trim()
         repeat(3) {
             val next = text.replaceFirst(prefix, "")
